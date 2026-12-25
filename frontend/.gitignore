@@ -1,0 +1,8 @@
+node_modules/
+dist/
+offline/
+.cache/
+.env
+.env.*
+*.log
+/src/studio/art/
