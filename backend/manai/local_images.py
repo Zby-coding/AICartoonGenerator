@@ -64,7 +64,7 @@ def validate(request):
 
 def validate_video(request):
     for name in ("board", "id"):
-        if not isinstance(request[name], str) or not KEY.fullmatch(request[name]):
+        if not isinstance(request.get(name), str) or not KEY.fullmatch(request[name]):
             raise ValueError("无效的任务编号")
     if request.get("kind") == "motion":
         if (set(request) != {"id", "kind", "board", "seconds"}
