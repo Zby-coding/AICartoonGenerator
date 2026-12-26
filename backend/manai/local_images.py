@@ -12,7 +12,7 @@ import traceback
 from . import embedded_probe as embedded
 from .graphs import make_graph, settings, STYLES
 from .media import verify_image
-from .metrics import TaskMetrics
+from .metrics import TaskMetrics, checksum
 from .pipeline import read, save
 
 KEY = re.compile(r"[0-9a-f]{32}")
@@ -246,7 +246,7 @@ class ImageQueue:
                 else:
                     try:
                         output.replace(self.result(key))
-                        extra = {}
+                        extra = {"sha256": checksum(self.result(key))} if meter else {}
                         if self.jobs[key]["kind"] == "motion":
                             extra["description"] = self.result(key).read_text("utf-8")
                         self.update(key, status="success", phase="完成", seconds=elapsed, **extra)

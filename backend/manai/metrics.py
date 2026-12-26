@@ -1,7 +1,16 @@
 """按阶段统计耗时、整卡显存、错误和重做。未知值保持为 null。"""
+import hashlib
 import subprocess
 import threading
 import time
+
+
+def checksum(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024*1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def read_mib(gpu: int) -> int | None:
