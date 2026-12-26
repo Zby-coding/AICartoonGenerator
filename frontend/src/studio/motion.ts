@@ -11,6 +11,7 @@ export type Task={
 export interface Cut {
   job?:Task
   motion?:string
+  motionSource?:string
   takes?:Take[]
   selected?:string
   nextVersion?:number
@@ -23,7 +24,11 @@ export function pending(job?:Task){
 export function startTasks(p:Project,indices:number[],kind:Task['kind'],replace=false):Project{
   if(p.engine!==LOCAL)throw Error('请使用本机 AI 的分镜')
   const shots=p.shots.map((s,i)=>{
-    if(!indices.includes(i)||pending(s.cut?.job)||s.job?.status!=='success')return s
+    if(!indices.includes(i))return s
+    if(pending(s.cut?.job)||s.job?.status!=='success'){
+      if(kind==='video')throw Error('第 '+(i+1)+' 镜尚未就绪，本次未提交')
+      return s
+    }
     const motion=s.cut?.motion?.trim()||''
     if(kind==='motion'&&motion&&!replace)return s
     if(kind==='video'&&!motion)throw Error('请先补齐第 '+(i+1)+' 镜的动作')
@@ -43,6 +48,7 @@ export function finishTask(p:Project,reply:Partial<Task>&Pick<Task,'id'|'status'
   const cut:Cut={...s.cut,job}
   if(job.status==='success'&&job.kind==='motion'){
     cut.motion=job.description
+    cut.motionSource=job.board
     cut.job=undefined
   }
   if(job.status==='success'&&job.kind==='video'){

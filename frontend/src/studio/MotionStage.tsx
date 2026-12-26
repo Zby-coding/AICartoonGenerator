@@ -66,6 +66,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
   const other=list.find(t=>t.id===compare&&t.id!==current?.id)
   const model=p.model??'h3'
   const ids=p.shots.flatMap((item,i)=>item.job?.status==='success'?[i]:[])
+  const waiting=selection.filter(i=>pending(p.shots[i].cut?.job)||!p.shots[i].cut?.motion?.trim())
   const inQueue=p.shots.filter(item=>pending(item.cut?.job)).length
   const working=p.shots.find(item=>item.cut?.job?.status==='running')
   const count=p.shots.filter(adopted).length
@@ -74,7 +75,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
     update({shots:p.shots.map((old,i)=>i===p.index?shot:old)})
   }
   function submit(indices:number[],kind:Task['kind'],replace=false){
-    const targets=indices.filter(i=>!pending(p.shots[i].cut?.job)&&ids.includes(i))
+    const targets=indices
     if(!targets.length)return notify('所选镜头尚未就绪或正在排队')
     try{
       const next=startTasks(p,targets,kind,replace)
@@ -123,7 +124,8 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
           </div>)}
         </div>
         <div className="motion-stack">
-          <button className="outline" disabled={!selection.length} onClick={()=>submit(selection,'video')}>生成选中镜头 ({selection.length})</button>
+          <button className="outline" disabled={!selection.length||!!waiting.length} onClick={()=>submit(selection,'video')}>生成选中镜头 ({selection.length})</button>
+          {!!waiting.length&&<small className="muted">等待动作就绪 · 第 {waiting.map(i=>i+1).join('、')} 镜</small>}
           <button className="link" disabled={!done(p)||!!inQueue} onClick={()=>submit(ids,'video')}>生成整集 · {p.shots.length} 镜</button>
         </div>
       </aside>
@@ -160,7 +162,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
         <label className="field">动作与运镜
           <textarea value={s.cut?.motion??''} rows={7} maxLength={1200}
             disabled={!ready||busy} placeholder={busy?'正在设计本镜动作…':'描述人物动作、物体运动和镜头变化'}
-            onChange={e=>change({...s,cut:{...s.cut,motion:e.target.value}})}/></label>
+            onChange={e=>change({...s,cut:{...s.cut,motion:e.target.value,motionSource:undefined}})}/></label>
         <div className="motion-profile" aria-label="生成质量">
           {(['wan','h3'] as const).map(m=><button key={m} aria-pressed={model===m}
             onClick={()=>update({model:m})}>{m==='wan'?'快速':'高质量'}</button>)}

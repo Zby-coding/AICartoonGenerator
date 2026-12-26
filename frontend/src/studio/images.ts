@@ -1,4 +1,4 @@
-import {pending} from './motion.ts'
+import {pending,startTasks} from './motion.ts'
 import {LOCAL,Stage,clearShot,suggestLook,type Engine,type ImageJob,type Project,type Shot} from './project.ts'
 import {cueFor,needsPortrait,visualFor,clearBoth} from './continuity.ts'
 
@@ -7,7 +7,10 @@ export function resetCharacter(p:Project){
     approveOnReady:false,shots:p.shots.map(clearBoth)}
 }
 export function switchMode(p:Project,engine:Engine):Project{
-  return {...p,engine,...resetCharacter(p),look:p.look||(engine===LOCAL?suggestLook(p.idea):''),
+  const reset=resetCharacter(p)
+  // A mode switch forks the project. Never share deletable media with its source.
+  const shots=reset.shots.map(({cut,otherCut,...shot})=>shot)
+  return {...p,engine,...reset,shots,look:p.look||(engine===LOCAL?suggestLook(p.idea):''),
     step:p.confirmed&&p.step>Stage.script?Stage.role:Stage.script}
 }
 
@@ -104,6 +107,17 @@ export function receive(p:Project,job:ImageJob):Project{
       const dependent:ImageJob=next.status==='success'?{...s.job,status:'submitting'}:
         {...s.job,status:'failed',rejected:true,error:'前一镜参考图未完成，请检查后重试'}
       shots[i]={...s,job:dependent}
+    }
+  }
+  if(next.status==='success'){
+    const cut=shots[index].cut
+    if(cut&&(cut.job||cut.motionSource)){
+      const stale=cut.motionSource&&cut.motionSource!==next.id
+      shots[index]={...shots[index],cut:{...cut,job:undefined,
+        ...(stale?{motion:undefined,motionSource:undefined}:{})}}
+    }
+    if(p.step===Stage.motion&&shots[index].cut?.motion===undefined){
+      return startTasks({...p,shots},[index],'motion')
     }
   }
   return {...p,shots}
