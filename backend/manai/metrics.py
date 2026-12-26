@@ -1,6 +1,7 @@
 """按阶段统计耗时、整卡显存、错误和重做。未知值保持为 null。"""
 import subprocess
 import threading
+import time
 
 
 def read_mib(gpu: int) -> int | None:
@@ -77,3 +78,57 @@ def summarize(attempts: list) -> dict:
                 manual_redos=manual, downstream_redos=downstream,
                 elapsed_s=round(sum(a.get("elapsed_s", 0) for a in attempts), 3),
                 peak_mib=max((p for p in peaks if p is not None), default=None))
+
+
+class StageClock:
+    def __init__(self, totals):
+        self.totals = totals
+        self.current = None
+        self.since = time.monotonic()
+
+    def mark(self, stage):
+        now = time.monotonic()
+        if self.current:
+            self.totals[self.current] = round(self.totals.get(self.current, 0) + now-self.since, 6)
+        self.current = stage
+        self.since = now
+
+
+class TaskMetrics:
+    stages = {"加载模型": "loading_s", "加载文本编码器": "loading_s",
+              "编码提示词": "conditioning_s", "编码角色图": "conditioning_s",
+              "编码首帧和动作": "conditioning_s", "采样": "sampling_s",
+              "解码图片": "decoding_s", "解码视频": "decoding_s", "封装视频": "packing_s"}
+
+    def __init__(self, created):
+        self.data = {"queue_s": round(max(0, time.time()-created), 6)}
+        self.clock = StageClock(self.data)
+        self.stop = threading.Event()
+        self.worker = threading.Thread(target=self.sample, daemon=True)
+        self.worker.start()
+
+    def sample(self):
+        try:
+            import psutil
+        except ImportError:
+            psutil = None
+        while not self.stop.is_set():
+            if psutil:
+                try:
+                    available = round(psutil.virtual_memory().available / 2**20, 2)
+                    self.data["min_available_mib"] = min(self.data.get("min_available_mib", available), available)
+                except (OSError, psutil.Error):
+                    pass
+            usage = read_mib(0)
+            if usage is not None:
+                self.data["peak_gpu_mib"] = max(self.data.get("peak_gpu_mib", usage), usage)
+            self.stop.wait(.5)
+
+    def phase(self, name):
+        self.clock.mark(self.stages.get(name))
+
+    def finish(self):
+        self.clock.mark(None)
+        self.stop.set()
+        self.worker.join()
+        return self.data

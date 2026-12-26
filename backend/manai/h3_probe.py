@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from .embedded_probe import BASE, board_input, configure_comfy, gpu, offline
 from .graphs import FRAMES, prompts
+from .metrics import StageClock
 from .media import check_encoder, encode
 from .pipeline import save
 
@@ -54,23 +55,31 @@ def release():
     mm.soft_empty_cache(force=True)
 
 
-def condition(files, prompt, width=WIDTH, height=HEIGHT):
+def condition(files, prompt, width=WIDTH, height=HEIGHT, *, clock=None):
     import nodes
     from comfy_extras.nodes_minimax_h3 import MiniMaxH3ImageToVideo
     image = nodes.LoadImage().load_image("board.png")[0]
+    if clock:
+        clock.mark("loading_s")
     clip = nodes.CLIPLoader().load_clip(files["text_encoders"]["name"], "minimax")[0]
     vae = nodes.VAELoader().load_vae(files["vae"]["name"])[0]
+    if clock:
+        clock.mark("conditioning_s")
     return MiniMaxH3ImageToVideo.execute(clip, vae, prompt, width, height, LENGTH,
                                          first_frame=image).result
 
 
-def sample(files, positive, latent, seed, steps, *, sampler=None):
+def sample(files, positive, latent, seed, steps, *, sampler=None, clock=None):
     import nodes
     import torch
     from comfy.nested_tensor import NestedTensor
     from comfy_extras import nodes_custom_sampler as sampling
 
+    if clock:
+        clock.mark("loading_s")
     model = nodes.UNETLoader().load_unet(files["diffusion_models"]["name"], "default")[0]
+    if clock:
+        clock.mark("sampling_s")
     # H3 has two packed streams. Freeze the unused audio stream at zero.
     video, audio = latent["samples"].unbind()
     latent["noise_mask"] = NestedTensor([torch.ones_like(video), torch.zeros_like(audio)])
@@ -109,7 +118,11 @@ async def run(opts, root, report, *, motion=None, seed=None, canvas=None):
     from comfy_extras import nodes_custom_sampler, nodes_minimax_h3
     from safetensors.torch import save_file
 
+    clock = StageClock(report.setdefault("timings", {}))
+
     def mark(phase, **values):
+        if phase in ("decoding", "encoding", "complete"):
+            clock.mark({"decoding":"decoding_s", "encoding":"packing_s", "complete":None}[phase])
         report.update(phase=phase, **values)
         save(root / "report.json", report)
         print(time.strftime("%H:%M:%S"), phase, values, flush=True)
@@ -141,12 +154,12 @@ async def run(opts, root, report, *, motion=None, seed=None, canvas=None):
 
     with torch.inference_mode():
         mark("conditioning")
-        positive, latent = condition(files, prompt, width, height)
+        positive, latent = condition(files, prompt, width, height, clock=clock)
         release()
         mark("sampling", step=0, after_conditioning=gpu())
         comfy.utils.set_progress_bar_global_hook(progress)
         try:
-            video = sample(files, positive, latent, seed, opts.steps)
+            video = sample(files, positive, latent, seed, opts.steps, clock=clock)
         finally:
             comfy.utils.set_progress_bar_global_hook(None)
         del positive, latent

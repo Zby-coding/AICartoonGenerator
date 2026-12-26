@@ -12,6 +12,7 @@ import traceback
 from . import embedded_probe as embedded
 from .graphs import make_graph, settings, STYLES
 from .media import verify_image
+from .metrics import TaskMetrics
 from .pipeline import read, save
 
 KEY = re.compile(r"[0-9a-f]{32}")
@@ -86,6 +87,7 @@ class ImageQueue:
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.measure = self.root.name.startswith(("p22-custom-", "p22-studio-"))
         self.pending = queue.Queue()
         self.jobs = {}
         for path in self.root.glob("*/job.json"):
@@ -184,7 +186,10 @@ class ImageQueue:
         with self.lock:
             status = self.jobs[key]["status"]
             if status == "queued":
-                return self.update(key, status="cancelled")
+                extra = {}
+                if self.measure:
+                    extra["performance"] = dict(queue_s=max(0, time.time()-self.jobs[key]["created"]))
+                return self.update(key, status="cancelled", **extra)
             if status == "running":
                 return self.update(key, status="cancelling", phase="正在取消")
             return self.get(key)
@@ -205,7 +210,11 @@ class ImageQueue:
                     renderer.release()
                 continue
 
+            meter = TaskMetrics(self.jobs[key]["created"]) if self.measure else None
+
             def progress(**values):
+                if meter and "phase" in values:
+                    meter.phase(values["phase"])
                 with self.lock:
                     if self.jobs[key]["status"] == "cancelling":
                         return True
@@ -225,8 +234,11 @@ class ImageQueue:
                     if not isinstance(exc, ValueError):
                         traceback.print_exc()
                     error = str(exc)[:320] or "推理失败，请检查本机环境"
+            finally:
+                elapsed = round(time.monotonic()-started, 3)
+                if meter:
+                    self.update(key, performance=await asyncio.to_thread(meter.finish))
             with self.lock:
-                elapsed = round(time.monotonic()-started, 2)
                 if self.jobs[key]["status"] == "cancelling":
                     self.update(key, status="cancelled", seconds=elapsed)
                 elif error:

@@ -11,6 +11,7 @@ import time
 from uuid import uuid4
 
 from .graphs import FRAMES, STAGES, make_graph, settings
+from .metrics import StageClock
 from .media import check_encoder, encode, verify_image
 from .pipeline import read, save
 
@@ -83,12 +84,19 @@ def offline(event, args):
 
 class Events:
     """Only the local callbacks needed by the executor. No server, queue or sockets."""
+    clock = None
+    phases = {"model":"loading_s", "clip":"loading_s", "vae":"loading_s",
+              "load":"conditioning_s", "text":"conditioning_s", "negative":"conditioning_s",
+              "latent":"conditioning_s", "sample":"sampling_s", "decode":"decoding_s"}
+
     client_id = None
     last_node_id = None
     sockets_metadata = {}
 
     def send_sync(self, event, data, sid=None):
         if event == "executing":
+            if self.clock:
+                self.clock.mark(self.phases.get(data["node"]))
             print(time.strftime("%H:%M:%S"), "node", data["node"], flush=True)
 
 
@@ -224,7 +232,10 @@ async def probe(home, root, report, spec, *, check=False):
     # asyncio on Windows creates its own loopback wakeup socket pair first.
     sys.addaudithook(offline)
     check_encoder()
-    executor = await init(home, root, spec)
+    events = Events()
+    if "source_run" in spec:
+        events.clock = StageClock(report.setdefault("timings", {}))
+    executor = await init(home, root, spec, events=events)
     import torch
     import comfyui_version
     report.update(status="running", comfyui=comfyui_version.__version__, torch=str(torch.__version__),
@@ -253,7 +264,11 @@ async def probe(home, root, report, spec, *, check=False):
                 frames.mkdir()
                 for i, file in enumerate(files):
                     file.rename(frames / f"{i:03d}.png")
+                if events.clock:
+                    events.clock.mark("packing_s")
                 record["media"] = encode(frames, root / "shot.mp4", spec["width"], spec["height"])
+                if events.clock:
+                    events.clock.mark(None)
                 record["file"] = "shot.mp4"
             elif stage != "cancel":
                 image = stage + ".png"
