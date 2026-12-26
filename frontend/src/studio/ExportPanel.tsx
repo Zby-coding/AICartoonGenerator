@@ -4,6 +4,7 @@ import {Icon} from './ui'
 import {artwork} from './artwork'
 import {LOCAL} from './project'
 import {imageUrl} from './images'
+import {adopted,clipUrl,cutList,offset} from './motion'
 import {cueFor} from './continuity'
 
 function download(data:Blob,name:string){
@@ -22,7 +23,9 @@ export function exportJSON(p:Project){
      if(engine!==LOCAL)return {...common,sampleFrame:img+1}
      const cue=cueFor(p,shot)
      const cast=cue.presence==='none'?[]:[{characterId:'lead',presence:cue.presence}]
-     return {...common,image:imageUrl(job),cue,cast,visual:job?.visual}
+     const take=adopted(shot)
+     return {...common,image:imageUrl(job),cue,cast,visual:job?.visual,motion:shot.cut?.motion,
+       video:take?{...take,src:clipUrl(take.id),offset:offset(shot),tail:shot.cut?.tail??'hold'}:undefined}
    })}
  download(new Blob([JSON.stringify(doc,null,2)],{type:'application/json'}),title+'-分镜.json')
 }
@@ -150,5 +153,40 @@ export function ExportPanel({p,complete}:{p:Project;complete:()=>void}){
       <button className="outline" onClick={()=>exportJSON(p)}>分镜 JSON</button>
       <button className="primary" onClick={start}><Icon name="save"/>开始导出</button>
     </div>
+  </>
+}
+
+export function MoviePanel({p,complete}:{p:Project;complete:()=>void}){
+  const controller=useRef<AbortController>()
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  const count=p.shots.filter(adopted).length
+  useEffect(()=>()=>controller.current?.abort(),[])
+  async function render(){
+    const task=new AbortController()
+    controller.current=task
+    setError('')
+    setBusy(true)
+    try{
+      const res=await fetch('/api/export',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(cutList(p)),signal:task.signal})
+      if(!res.ok)throw Error((await res.json()).error||'成片导出失败')
+      const movie=await res.blob()
+      if(task.signal.aborted)return
+      download(movie,p.title+'-'+films[p.type]+'.mp4')
+      complete()
+    }catch(e){
+      if(!task.signal.aborted)setError((e as Error).message)
+    }finally{
+      if(!task.signal.aborted)setBusy(false)
+    }
+  }
+  return <>
+    <p className="copy">{p.title} · {time(duration(p))} · {ratios[p.ratio]}<br/>
+      {count} 镜动态，{p.shots.length-count} 镜静帧。按当前时间线合成，含中文字幕，H.264 · 24 fps · 无声。</p>
+    {error&&<p role="alert" className="job-error">{error}</p>}
+    {busy?<div className="line"><span>本机正在合成成片…</span>
+      <button className="outline" onClick={()=>{controller.current?.abort();setBusy(false)}}>取消导出</button></div>:
+      <button className="primary" onClick={()=>void render()}>开始合成</button>}
   </>
 }

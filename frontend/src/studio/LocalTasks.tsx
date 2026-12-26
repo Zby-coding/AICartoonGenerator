@@ -1,4 +1,5 @@
 import {useEffect,type Dispatch,type SetStateAction} from 'react'
+import {finishTask,pending,type Task} from './motion'
 import {active,receive,requestFor} from './images'
 import {LOCAL,type ImageJob,type Library,type Project,type Shot} from './project'
 
@@ -17,7 +18,8 @@ export function LocalTasks({db,setDb}:{db:Library;setDb:UpdateLibrary}){
       const job=shot?shot.job:project.character
       return job&&active(job)&&job.status!=='waiting'?<Watch key={job.id} {...{project,index,job,shot,setDb}}/>:null
     }
-    return [watch(),...project.shots.map(watch)]
+    return [watch(),...project.shots.map(watch),...project.shots.map(({cut})=>
+      cut?.job&&pending(cut.job)?<VideoWatch key={cut.job.id} task={cut.job} {...{index,setDb}}/>:null)]
   })
 }
 
@@ -62,5 +64,47 @@ function Watch({index,project,job,shot,setDb}:WatchProps){
     void tick()
     return ()=>{stopped=true;request.abort();clearTimeout(timer)}
   },[index,job.id,job.cancelRequested,setDb])
+  return null
+}
+
+function VideoWatch({index,task,setDb}:{index:number;task:Task;setDb:UpdateLibrary}){
+  useEffect(()=>{
+    const stop=new AbortController()
+    let timer:number
+    let submitting=task.status==='submitting'
+    let last=''
+    function publish(reply:Partial<Task>&Pick<Task,'status'>){
+      const data=JSON.stringify(reply)
+      if(stop.signal.aborted||last===data)return
+      last=data
+      setDb(old=>({...old,list:old.list.map((p,i)=>i===index?finishTask(p,{...reply,id:task.id}):p)}))
+    }
+    async function tick(){
+      const cancel=task.cancelRequested&&!submitting
+      const {id,kind,board,motion,model,seconds}=task
+      const payload=kind==='motion'?{id,kind,board,seconds}:{id,kind,board,motion,model}
+      const path='/api/videos'+(submitting?'':'/'+id+(cancel?'/cancel':''))
+      try{
+        const response=await fetch(path,{method:submitting||cancel?'POST':'GET',cache:'no-store',
+          headers:{'Content-Type':'application/json'},body:submitting?JSON.stringify(payload):cancel?'{}':undefined,
+          signal:AbortSignal.any([stop.signal,AbortSignal.timeout(12000)])})
+        if(response.status>=500)throw Error()
+        const data=await response.json()
+        if(!response.ok){
+          publish({status:'failed',error:data.error||'请求失败'})
+          return
+        }
+        if(data.id!==id||data.kind!==kind)throw Error()
+        submitting=false
+        publish(data)
+        if(!pending(data))return
+      }catch{
+        publish({status:submitting?'submitting':'queued',offline:true})
+      }
+      if(!stop.signal.aborted)timer=window.setTimeout(tick,cancel?500:1200)
+    }
+    void tick()
+    return ()=>{stop.abort();clearTimeout(timer)}
+  },[index,task.id,task.cancelRequested,setDb])
   return null
 }

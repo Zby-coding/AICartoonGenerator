@@ -2,9 +2,11 @@ import {useLayoutEffect, type ReactNode} from 'react'
 import {clearShot,duration,films,num,ratios,splitStory,steps,Stage,type Step,type Project} from './project'
 import {done,running,stateOf,stopQueue} from './queue'
 import {Frame,ShotFrame,Icon,OptionsBar,Pick,StyleTabs,type SetOption} from './ui'
+import {MotionStage,CutStage} from './MotionStage'
+import {adopted,pending,startTasks} from './motion'
 import {Board,Status} from './Board'
 import {Player} from './Player'
-import {ExportPanel,exportJSON} from './ExportPanel'
+import {ExportPanel,MoviePanel,exportJSON} from './ExportPanel'
 import {LOCAL,DEMO_CLOUD,DEMO_LOCAL,type Engine} from './project'
 import {active,imageUrl,jobLabel,resetCharacter,restoreImage,retryable} from './images'
 import {changeStyle,clearBoth} from './continuity'
@@ -13,6 +15,7 @@ import {ShotPlan} from './ShotPlan'
 export type Overlay={title:string;body:ReactNode;wide?:boolean}
 interface Props {
   p:Project
+  edit:(change:(item:Project)=>Project)=>void
   update:(changes:Partial<Project>)=>void
   run:(indices:number[])=>void
   generate:(targets:'character'|number[],approve?:boolean)=>void
@@ -28,16 +31,25 @@ interface Props {
   removeShot:()=>void
 }
 
-export function Studio({p,update,run,generate,cancel,changeMode,notify,projects,upload,watch,show,close,modalOpen,removeShot}:Props){
+export function Studio({p,edit,update,run,generate,cancel,changeMode,notify,projects,upload,watch,show,close,modalOpen,removeShot}:Props){
   useLayoutEffect(()=>{window.scrollTo(0,0)},[p.step])
   const busy=running(p)
   const local=p.engine===LOCAL
+  const hasVideo=p.shots.some(adopted)
+  const stages:Step[]=local?[Stage.script,Stage.role,Stage.board,Stage.motion,Stage.edit,Stage.preview]:
+    [Stage.script,Stage.role,Stage.board,Stage.queue,Stage.preview]
+  const stageIndex=stages.indexOf(local&&p.step===Stage.queue?Stage.board:p.step)
   const portrait=p.character
   const portraitUrl=imageUrl(portrait)
   function step(step:Step){
     if(step>Stage.script&&!p.confirmed)return notify('请先确认剧本，拆解分镜')
     if(step>Stage.role&&!p.locked)return notify('请先确认角色形象')
-    if(step===Stage.preview&&!done(p))return notify('请先在生成队列完成全部分镜')
+    if(step===Stage.motion){
+      if(!local||!p.shots.some(s=>s.job?.status==='success'))return notify('请先生成分镜图')
+      const missing=p.shots.flatMap((s,i)=>s.cut?.job||s.cut?.motion!==undefined?[]:[i])
+      return update({...startTasks(p,missing,'motion'),step})
+    }
+    if((step===Stage.preview||step===Stage.edit)&&!done(p))return notify('请先在生成队列完成全部分镜')
     update({step})
   }
   const change:SetOption=(key,value)=>{
@@ -84,10 +96,13 @@ export function Studio({p,update,run,generate,cancel,changeMode,notify,projects,
     show({title:'导出分镜样片',body:<ExportPanel p={p} complete={()=>{close();notify('已导出无声分镜样片')}}/>})
   }
 
+  function openMovie(){
+    show({title:'导出 MP4 成片',body:<MoviePanel p={p} complete={()=>{close();notify('已导出 MP4 成片')}}/>})
+  }
   return <main id="studio">
-    <div className="stepbar">{Object.values(Stage).map(i=>
-      <button key={steps[i]} aria-label={steps[i]} aria-current={i===p.step?'step':undefined} onClick={()=>step(i)}
-        className={i===p.step?'now':i<p.step?'past':''}><span>{i<p.step?<Icon name="check"/>:i+1}</span>{steps[i]}</button>)}</div>
+    <div className={local?"stepbar six":"stepbar"}>{stages.map((i,n)=>
+      <button key={steps[i]} aria-label={steps[i]} aria-current={n===stageIndex?'step':undefined} onClick={()=>step(i)}
+        className={n===stageIndex?'now':n<stageIndex?'past':''}><span>{n<stageIndex?<Icon name="check"/>:n+1}</span>{steps[i]}</button>)}</div>
     <div className="studioarea">
       {p.step===Stage.script&&<section className="box stage">
         <div className="line"><h2>写下你的故事</h2>
@@ -140,17 +155,22 @@ export function Studio({p,update,run,generate,cancel,changeMode,notify,projects,
           <button className="primary" disabled={local&&portrait?.status!=='success'} onClick={confirmRole}><Icon name="lock"/>确认角色，进入分镜</button>}
         </div>
       </section>}
-      {p.step===Stage.board&&<Board {...{p,update,change,watch,batch,run,remove}}/>}
+      {p.step===Stage.board&&<Board {...{p,update,change,watch,batch,run,remove}} openMotion={()=>step(Stage.motion)}/>}
+      {p.step===Stage.motion&&<MotionStage {...{p,edit,update,cancel,notify}}/>}
+      {p.step===Stage.edit&&<CutStage {...{p,update}}/>}
       {p.step===Stage.queue&&<Queue {...{p,change,step,run,batch,stop,cancel,update}}/>}
       {p.step===Stage.preview&&<section className="box stage finalcut">
         <div className="line"><h2>{p.title}</h2><Status label="已完成"/></div>
-        <p className="note">{films[p.type]} · {ratios[p.ratio]} · {duration(p)} 秒　/　静态分镜预演，含字幕，无音轨。</p>
+        <p className="note">{films[p.type]} · {ratios[p.ratio]} · {duration(p)} 秒　/　{hasVideo?'已采用 '+p.shots.filter(adopted).length+' 个动态片段':'静态分镜预演'}，含字幕，无音轨。</p>
+        {p.shots.some(s=>pending(s.cut?.job))&&<p className="hint">仍有任务进行中，导出使用当前已采用的素材。</p>}
         <Player project={p} pause={modalOpen}/>
         <div className="line actions">
           <button className="outline" onClick={()=>step(Stage.board)}>返回编辑</button>
           <div className="flex">
             <button className="outline" onClick={()=>exportJSON(p)}>分镜 JSON</button>
-            <button className="primary" onClick={openExport}><Icon name="save"/>导出样片</button>
+            {local&&<button className="outline" onClick={()=>step(Stage.edit)}>编辑时间线</button>}
+            <button className={local?'outline':'primary'} onClick={openExport}><Icon name="save"/>{hasVideo?'静帧 WebM':'导出样片'}</button>
+            {local&&<button className="primary" onClick={openMovie}>导出 MP4</button>}
           </div>
         </div>
       </section>}
@@ -193,6 +213,7 @@ function Queue({p,change,step,run,batch,stop,cancel,update}:QueueProps){
     </div>
     <div className="line actions">
       <button className="outline" onClick={()=>exportJSON(p)}><Icon name="save"/>导出分镜</button>
+      {local&&count>0&&<button className="outline" onClick={()=>step(Stage.motion)}><Icon name="film"/>生成动态视频</button>}
       {running(p)?<button className="outline" onClick={stop}>停止队列</button>
         :<button className="primary" onClick={batch}>{done(p)?'预览与导出':'生成待处理分镜'}<Icon name="arrow"/></button>}
     </div>

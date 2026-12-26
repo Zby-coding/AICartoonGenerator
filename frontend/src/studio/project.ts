@@ -1,4 +1,6 @@
-export const Stage={script:0,role:1,board:2,queue:3,preview:4} as const
+import type {Cut,Model} from './motion.ts'
+// Persisted screen numbers 0–4 are shared with pre-P2 projects.
+export const Stage={script:0,role:1,board:2,queue:3,preview:4,motion:5,edit:6} as const
 export type Step=typeof Stage[keyof typeof Stage]
 export const DEMO_LOCAL=0
 export const DEMO_CLOUD=1
@@ -19,6 +21,8 @@ export interface Cue {
   prop:string
 }
 export interface Shot {
+  cut?:Cut
+  otherCut?:Cut
   cue?:Cue
   otherJob?:ImageJob
   job?:ImageJob
@@ -26,6 +30,7 @@ export interface Shot {
   seconds:number; img:number; status:'草稿'|'已完成'; from?:number; until?:number
 }
 export interface Project extends Options {
+  model?:Model
   otherCharacter?:ImageJob
   otherLocked?:boolean
   approveOnReady?:boolean
@@ -38,7 +43,7 @@ export interface Library {list:Project[]; current:number}
 export const films=['真人短剧','动漫漫剧']
 export const engines=['本地生成','云端生成','本机 AI']
 export const ratios=['16:9','9:16','1:1']
-export const steps=['剧本创作','角色设定','分镜编辑','生成队列','预览导出']
+export const steps=['剧本创作','角色设定','分镜编辑','生成队列','预览导出','动态视频','时间线精剪']
 export const defaults:Options={type:0,engine:DEMO_CLOUD,ratio:0}
 export const num=(n:number)=>String(n).padStart(2,'0')
 export const time=(n:number)=>num(Math.floor(n/60))+':'+num(Math.floor(n%60))

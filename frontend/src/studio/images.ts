@@ -1,3 +1,4 @@
+import {pending} from './motion.ts'
 import {LOCAL,Stage,clearShot,suggestLook,type Engine,type ImageJob,type Project,type Shot} from './project.ts'
 import {cueFor,needsPortrait,visualFor,clearBoth} from './continuity.ts'
 
@@ -45,6 +46,7 @@ export function restoreImage(p:Project,target:'character'|number):Project{
 
 export function startImages(p:Project,targets:'character'|number[],approveOnReady=false):Project{
   if(p.engine!==LOCAL)throw Error('请切换至本机 AI')
+  if(p.shots.some(s=>pending(s.cut?.job)))throw Error('请先完成或停止动态任务')
   if(!p.role.trim())throw Error('请先填写角色名')
   if(targets==='character'){
     if(active(p.character)||p.shots.some(s=>active(s.job)))throw Error('请先等待当前任务完成')

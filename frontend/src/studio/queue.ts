@@ -1,7 +1,8 @@
 import {clearShot,LOCAL,Stage,type Project,type Shot,type Library} from './project.ts'
+import {pending} from './motion.ts'
 import {active,jobLabel} from './images.ts'
 
-export const running=(project:Project)=>active(project.character)||project.shots.some(s=>s.until!==undefined||active(s.job))
+export const running=(project:Project)=>active(project.character)||project.shots.some(s=>s.until!==undefined||active(s.job)||pending(s.cut?.job))
 export const done=(project:Project)=>project.shots.length>0 && project.shots.every(s=>s.status==='已完成')
 const waiting=(s:Shot,now:number)=>s.from!==undefined && now<s.from
 export const stateOf=(s:Shot)=>s.job?jobLabel(s.job):s.until ? (waiting(s,Date.now())?'排队中':'生成中') : s.status

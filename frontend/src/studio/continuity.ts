@@ -31,7 +31,7 @@ export const needsPortrait=(cue:Cue)=>cue.presence==='actor'||cue.presence==='ba
 
 export function changeStyle(p:Project,type:number):Project{
   if(type===p.type)return p
-  const shots=p.shots.map((s):Shot=>({...s,job:s.otherJob,otherJob:s.job,
+  const shots=p.shots.map((s):Shot=>({...s,job:s.otherJob,otherJob:s.job,cut:s.otherCut,otherCut:s.cut,
     status:s.otherJob?.status==='success'?'已完成':'草稿'}))
   return {...p,type,shots,otherCharacter:p.character,character:p.otherCharacter,
     locked:!!p.otherLocked,otherLocked:p.locked,approveOnReady:false,

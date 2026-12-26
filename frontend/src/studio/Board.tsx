@@ -1,5 +1,6 @@
 import {useLayoutEffect,useRef} from 'react'
 import {clearShot,duration,num,ratios,time,Stage,type Project,type Shot} from './project'
+import {pending} from './motion'
 import {done,stateOf} from './queue'
 import {Frame,ShotFrame,Icon,Pick,StyleTabs,type SetOption} from './ui'
 import {LOCAL} from './project'
@@ -18,6 +19,7 @@ interface BoardProps {
   watch:(project:Project,index?:number)=>void
   batch:()=>void
   run:(indices:number[])=>void
+  openMotion:()=>void
   remove:()=>void
 }
 
@@ -29,12 +31,12 @@ function ShotField({label,choices,value,onChange}:{
   </select></label>
 }
 
-export function Board({p,update,change,watch,batch,run,remove}:BoardProps){
+export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardProps){
   const board=useRef<HTMLDivElement>(null)
   const shot=p.shots[p.index]
   const local=p.engine===LOCAL
   const src=imageUrl(shot.job)
-  const locked=!!shot.until||active(shot.job)
+  const locked=!!shot.until||active(shot.job)||pending(shot.cut?.job)
   const total=duration(p)
   useLayoutEffect(()=>{
     const selected=board.current!.querySelectorAll<HTMLElement>('.chosen,.current')
@@ -67,6 +69,8 @@ export function Board({p,update,change,watch,batch,run,remove}:BoardProps){
       </div>
       <div className="flex">
         <Pick field="engine" value={p.engine} change={change}/>
+        {local&&p.shots.some(s=>s.status==='已完成')&&
+          <button className="outline" onClick={()=>openMotion()}><Icon name="film"/>生成动态视频</button>}
         <button className="primary" onClick={batch}><Icon name="layers"/>{done(p)?'预览成片':'批量生成'}</button>
       </div>
     </div>

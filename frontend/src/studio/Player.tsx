@@ -1,5 +1,6 @@
-import {useEffect,useState} from 'react'
+import {useEffect,useRef,useState} from 'react'
 import {atTime,duration,time,type Project} from './project'
+import {adopted,clipUrl,sourceTime} from './motion'
 import {ShotFrame,Icon} from './ui'
 
 export function Player({project,start=0,autoplay=false,pause=false}: {project:Project; start?:number; autoplay?:boolean;pause?:boolean}){
@@ -8,6 +9,8 @@ export function Player({project,start=0,autoplay=false,pause=false}: {project:Pr
   const [anchor,setAnchor]=useState({time:position})
   const total=duration(project)
   const shot=atTime(project,position)
+  const video=adopted(shot)
+  const localTime=position-duration(project,project.shots.indexOf(shot))
   useEffect(()=>{if(pause)setPlaying(false)},[pause])
 
   useEffect(()=>{
@@ -33,7 +36,9 @@ export function Player({project,start=0,autoplay=false,pause=false}: {project:Pr
   }
   return <div className="player" id="viewer">
     <div className={'display ratio'+project.ratio}>
-      <ShotFrame p={project} shot={shot}/>
+      {video?<Clip key={video.id} src={clipUrl(video.id)} clock={sourceTime(shot,localTime)}
+        loop={shot.seconds>5&&shot.cut?.tail==='loop'}
+        playing={playing&&(localTime<5||shot.cut?.tail==='loop')}/>:<ShotFrame p={project} shot={shot}/>}
       <div className="subtitle">{shot.caption}</div>
     </div>
     <div className="playerbar">
@@ -46,4 +51,22 @@ export function Player({project,start=0,autoplay=false,pause=false}: {project:Pr
       <button aria-label="重新播放" className="replay" onClick={()=>play(0)}><Icon name="redo"/></button>
     </div>
   </div>
+}
+
+function Clip({src,clock,playing,loop}:{src:string;clock:number;playing:boolean;loop:boolean}){
+  const ref=useRef<HTMLVideoElement>(null)
+  const [ready,setReady]=useState(false)
+  const [failed,setFailed]=useState(false)
+  useEffect(()=>{
+    if(!ready||!ref.current)return
+    const v=ref.current
+    if(!playing)v.pause()
+    if(Math.abs(v.currentTime-clock)>(playing ? .18 : .012)&&!v.seeking)v.currentTime=clock
+    if(playing&&v.paused&&!v.ended)void v.play().catch(err=>{
+      if(err.name!=='AbortError')setFailed(true)
+    })
+  },[clock,playing,ready])
+  return failed?<span role="alert">视频不可用，请检查本机服务与版本</span>:
+    <video ref={ref} src={src} muted playsInline loop={loop} onLoadedMetadata={()=>setReady(true)}
+      onError={()=>setFailed(true)}/>
 }

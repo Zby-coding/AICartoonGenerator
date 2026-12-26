@@ -7,6 +7,7 @@ import {finishDue,nextChange,running,schedule} from './queue'
 import {cancelImages,imageUrl,startImages,switchMode} from './images'
 import {hasLocalService,LocalTasks} from './LocalTasks'
 import {LOCAL,DEMO_LOCAL,type Engine} from './project'
+import {adopted,cancelTasks} from './motion'
 import {Player} from './Player'
 import {BrandDefs,Frame,Icon,Logo} from './ui'
 import {defaults,example,films,makeProject,pristineExample,steps,Stage,type Step,type Library,type Project} from './project'
@@ -135,7 +136,7 @@ function App(){
     catch(error){notify((error as Error).message)}
   }
   function cancel(id?:string){
-    edit(item=>cancelImages(item,id))
+    edit(item=>cancelTasks(cancelImages(item,id),id))
   }
   function changeMode(engine:Engine){
     if(running(p))return notify('请先停止队列或等待生成完成')
@@ -143,7 +144,7 @@ function App(){
   }
   function modes(){
     show({title:'生成模式',body:<>
-      <p className="copy">{hasLocalService?'本机 AI 使用本机显卡生成角色图和分镜图。切换时复制剧本与分镜，原项目保留在「我的项目」。':
+      <p className="copy">{hasLocalService?'本机 AI 使用本机模型生成角色图、分镜图和动态视频。切换时复制剧本与分镜，原项目保留在「我的项目」。':
         '此入口用于演示。要生成真实图片，请先启动本机 AI 服务，再打开本机工作台。'}</p>
       <div className="line actions">
         <button className="outline" onClick={p.engine===LOCAL?()=>changeMode(DEMO_LOCAL):close}>演示模式</button>
@@ -191,7 +192,7 @@ function App(){
   function watch(project:Project,index=0){
     show({title:project.title+' · '+films[project.type]+'分镜预演',wide:true,body:<>
       <Player project={project} start={index} autoplay/>
-      <p className="hint">{project.engine===LOCAL?'本机分镜':'示例静帧'}按分镜时长播放，含字幕，无音轨。</p>
+      <p className="hint">{project.shots.some(adopted)?'已采用片段与静帧':project.engine===LOCAL?'本机分镜':'示例静帧'}按分镜时长播放，含字幕，无音轨。</p>
     </>})
   }
 
@@ -238,7 +239,7 @@ function App(){
       openExample(Stage.board,settings)
     }}/>}
     {page==='studio'&&p&&<Studio key={db.current} modalOpen={!!overlay}
-      {...{p,update,run,generate,cancel,changeMode,notify,projects,upload,watch,show,close,removeShot}}/>}
+      {...{p,edit,update,run,generate,cancel,changeMode,notify,projects,upload,watch,show,close,removeShot}}/>}
     {page!=='studio'&&<footer id="bottom"><div className="wrap">
       <div>{logo}<p className="muted">短剧与漫剧创作平台</p></div>
       <div className="footlinks">{links.slice(1)}</div>
