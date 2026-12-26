@@ -2,6 +2,8 @@
 from pathlib import Path
 from contextlib import contextmanager
 import hashlib
+import json
+import shutil
 import time
 import subprocess
 import sys
@@ -41,15 +43,8 @@ def sha256(path):
             digest.update(data)
     return digest.hexdigest()
 
-def fetch(key):
-    name,size,expected,server = FILES[key]
-    dest=MODELS/name
-    part=MODELS/(name+".part")
-    if dest.exists():
-        if sha256(dest)==expected:
-            print("Verified existing",name)
-            return
-        raise ValueError("Conflicting final file, did not overwrite")
+def download(part, size, url):
+    name = part.name
     for retry in range(8):
         n=part.stat().st_size if part.exists() else 0
         if n>=size: break
@@ -58,19 +53,61 @@ def fetch(key):
              '--proto','=https','--proto-redir','=https','--silent','--show-error',
              '--fail','--location','--max-redirs','6','--connect-timeout','30',
              '--speed-limit','2048','--speed-time','90','--continue-at','-',
-             '--output',str(part),server+name]
+             '--output',str(part),url]
         code=subprocess.run(cmd,creationflags=subprocess.CREATE_NO_WINDOW).returncode
         if code==0 or code not in (5,6,7,16,18,28,35,52,55,56,92): break
         time.sleep(min(25,3*(retry+1)))
     if not part.exists() or part.stat().st_size!=size:
         raise RuntimeError("File incomplete, rerun to resume")
+
+
+def assemble_release(name, size, expected):
+    url = "https://github.com/Zby-coding/AICartoonGenerator/releases/download/backend-models-v1/"
+    spec = json.loads((BASE / "weights.json").read_text(encoding="utf-8"))[name]
+    if spec["size"] != size or spec["sha256"] != expected:
+        raise ValueError("Release manifest does not match the requested model")
+    joined = DOWNLOADS / (name + ".joined.part")
+    with joined.open("wb") as dst:
+        for number, item in enumerate(spec["parts"], 1):
+            filename = f"{name}.part{number:03d}"
+            if item["name"] != filename or not 0 < item["size"] <= 256 * 1024**2:
+                raise ValueError(f"Invalid part: {filename}")
+            path = DOWNLOADS / filename
+            download(path, item["size"], url + filename)
+            if sha256(path) != item["sha256"]:
+                raise ValueError(f"Corrupt part, remove it and retry: {path}")
+            with path.open("rb") as src:
+                shutil.copyfileobj(src, dst, 8 * 1024**2)
+            print("Verified", filename, flush=True)
+    if joined.stat().st_size != size:
+        raise ValueError("Wrong model length after assembly")
+    return joined
+
+
+def fetch(key, release=False):
+    name,size,expected,server = FILES[key]
+    dest=MODELS/name
+    part=MODELS/(name+".part")
+    if dest.exists():
+        if sha256(dest)==expected:
+            print("Verified existing",name)
+            return
+        raise ValueError("Conflicting final file, did not overwrite")
+    if release:
+        part = assemble_release(name, size, expected)
+    else:
+        download(part, size, server+name)
     print("Checking SHA-256",name,flush=True)
     if sha256(part)!=expected: raise ValueError("Rejected checksum; kept .part")
     part.rename(dest)
     print("Verified",name,expected,flush=True)
 
 if __name__=="__main__":
+    args = sys.argv[1:]
+    release = "--release" in args
+    keys = [arg for arg in args if arg != "--release"]
+    if any(key not in FILES for key in keys):
+        sys.exit("Usage: python fetch_models.py [--release] [flux] [wan]")
     with download_lock():
-        for key in sys.argv[1:] or FILES:
-            fetch(key)
-
+        for key in keys or FILES:
+            fetch(key, release=release)
