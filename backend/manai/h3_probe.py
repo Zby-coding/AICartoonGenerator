@@ -31,6 +31,10 @@ PROMPT = (
 )
 
 
+def video_prompt(spec):
+    return "以 <Picture 1> 为首帧。" + prompts(spec)["video"]
+
+
 def model_files():
     import folder_paths
     from safetensors import safe_open
@@ -133,7 +137,7 @@ async def run(opts, root, report, *, motion=None, seed=None, canvas=None):
     shutil.copyfile(image, root / "board.png")
     if motion is not None:
         old["motion"] = motion
-    prompt = PROMPT if image.name == "board.png" else "以 <Picture 1> 为首帧。" + prompts(old)["video"]
+    prompt = PROMPT if image.name == "board.png" else video_prompt(old)
     files = model_files()
     if seed is None:
         seed = (old["seed"] + 2) % 2**63

@@ -20,6 +20,16 @@ BASE = Path(__file__).resolve().parents[1]
 EXTRAS = ("custom_sampler", "flux", "edit_model", "wan", "images", "model_advanced")
 
 
+def board_story(req):
+    cue = req.get("cue", {})
+    presence = cue.get("presence", "actor")
+    cast = {"none": "无人空镜", "hands": "仅双手与袖口入画",
+            "back": "仅见人物背影，" + req["character"], "actor": req["character"]}[presence]
+    details = (req["prompt"], cast, cue.get("scene"), cue.get("prop"))
+    story = "。".join(part.rstrip("。") for part in details if part)
+    return story, cast
+
+
 def board_input(source, *, studio=False):
     """Read a completed workbench job or an original probe. Never execute a saved graph."""
     if (source / "job.json").is_file():
@@ -37,10 +47,7 @@ def board_input(source, *, studio=False):
         verify_image(path, width, height)
         cue = req.get("cue", {})
         presence = cue.get("presence", "actor")
-        cast = {"none": "无人空镜", "hands": "仅双手与袖口入画",
-                "back": "仅见人物背影，" + req["character"], "actor": req["character"]}[presence]
-        details = (req["prompt"], cast, cue.get("scene"), cue.get("prop"))
-        story = "。".join(part.rstrip("。") for part in details if part)
+        story, cast = board_story(req)
         motion = "沿用首帧构图，动作轻微自然，场景和物体形状稳定，画面无文字"
         if presence == "actor" and "一只" in cue.get("prop", "") and "纸鹤" in cue["prop"]:
             motion = ("0至2秒，人物注视纸鹤，额前发丝微动。2至5秒，人物自然眨眼一次，"
@@ -253,6 +260,9 @@ async def probe(home, root, report, spec, *, check=False):
             kind = "character" if stage == "cancel" else stage
             if video_only:
                 graph = quality_graph(spec, image)
+                params = graph["sample"]["inputs"]
+                report["sampling_parameters"] = {name: params[name] for name in
+                                                  ("sampler_name", "scheduler", "steps", "cfg", "denoise")}
             else:
                 graph = make_graph(spec, kind, spec["seed"] + offset, image,
                                    prefix="raw/shot" if stage == "video" else stage)
