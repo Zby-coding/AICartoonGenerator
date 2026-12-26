@@ -1,0 +1,24 @@
+{
+  "name": "manai-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node node_modules/vite/bin/vite.js --host 127.0.0.1",
+    "check": "node node_modules/typescript/bin/tsc --noEmit",
+    "build": "npm run check && node node_modules/vite/bin/vite.js build",
+    "build:offline": "npm run check && node tools/offline-preview.mjs"
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.28",
+    "@types/react-dom": "18.3.7",
+    "typescript": "5.9.3",
+    "vite": "5.4.21"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}
