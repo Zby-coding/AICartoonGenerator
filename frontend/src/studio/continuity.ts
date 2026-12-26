@@ -54,7 +54,7 @@ export function visualFor(p:Project,shots:Shot[],i:number){
   if(!needsPortrait(cue))return
   for(let j=i-1;j>=0;j--){
     const ref=cueFor(p,shots[j])
-    if(ref.presence!=='none')continue
+    if(ref.presence!=='none'&&!(ref.presence==='hands'&&cue.prop.trim()))continue
     if(cue.prop?ref.prop===cue.prop:!ref.prop&&ref.scene===cue.scene){
       const job=shots[j].job
       if(job&&job.status!=='failed'&&job.status!=='cancelled')return job
