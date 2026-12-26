@@ -252,7 +252,9 @@ class ImageQueue:
                         self.update(key, status="success", phase="完成", seconds=elapsed, **extra)
                     except OSError as exc:
                         self.update(key, status="failed", error=str(exc)[:320], seconds=elapsed)
-            if self.pending.empty():
+            # Each new image graph reloads its encoders. Release the previous
+            # graph even when the rest of an episode is already queued.
+            if self.jobs[key]["kind"] in ("character", "board") or self.pending.empty():
                 renderer.release()
 
 
