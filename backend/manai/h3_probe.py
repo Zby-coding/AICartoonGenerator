@@ -9,6 +9,7 @@ import sys
 import time
 from uuid import uuid4
 
+from .batch_lock import video_worker
 from .embedded_probe import BASE, board_input, configure_comfy, gpu, offline
 from .graphs import FRAMES, prompts
 from .metrics import StageClock
@@ -196,7 +197,8 @@ def main(argv=None):
     report = dict(pid=os.getpid(), status="running", phase="initializing")
     save(root / "report.json", report)
     try:
-        asyncio.run(run(opts, root, report))
+        with video_worker(BASE):
+            asyncio.run(run(opts, root, report))
         report["status"] = "checked" if opts.check else "success"
     except BaseException as error:
         report.update(status="failed", error=f"{type(error).__name__}: {error}")

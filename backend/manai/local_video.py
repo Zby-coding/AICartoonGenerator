@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from . import embedded_probe as wan
-from .batch_lock import exclusive
+from .batch_lock import video_worker
 from .pipeline import read, save
 
 PHASES = {"conditioning": "编码首帧和动作", "sampling": "采样", "decoding": "解码视频",
@@ -140,13 +140,13 @@ async def launch(home, folder, work, job, progress):
     return work / ("draft.txt" if job["kind"] == "motion" else "shot.mp4")
 
 
-def main():
+def main(argv=None):
     args = argparse.ArgumentParser()
     args.add_argument("--job", type=Path, required=True)
     args.add_argument("--comfy", type=Path, required=True)
     args.add_argument("--work")
     args.add_argument("--check", action="store_true")
-    opts = args.parse_args()
+    opts = args.parse_args(argv)
     job_dir = opts.job.resolve()
     folder = (job_dir / opts.work).resolve() if opts.work else job_dir
     if folder != job_dir and folder.parent != job_dir:
@@ -158,7 +158,7 @@ def main():
     # Different studio services have independent queues. Wait inside the
     # cancellable child, before importing either video model.
     video = read(job_dir/"job.json")["kind"] == "video"
-    with exclusive(wan.BASE/"runs"/"video-worker.lock", wait=True) if video else nullcontext():
+    with video_worker(wan.BASE) if video else nullcontext():
         asyncio.run(run(opts.comfy.resolve(), job_dir, folder, opts.check))
 
 

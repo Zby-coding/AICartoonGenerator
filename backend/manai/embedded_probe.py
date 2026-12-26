@@ -10,6 +10,7 @@ import sys
 import time
 from uuid import uuid4
 
+from .batch_lock import video_worker
 from .graphs import FRAMES, STAGES, make_graph, settings
 from .metrics import StageClock
 from .media import check_encoder, encode, verify_image
@@ -330,7 +331,8 @@ def main(argv=None):
                             width=width, height=height, steps=opts.steps)
         report["settings"] = spec
         save(root / "report.json", report)
-        asyncio.run(probe(opts.comfy.resolve(), root, report, spec, check=opts.check))
+        with video_worker(BASE):
+            asyncio.run(probe(opts.comfy.resolve(), root, report, spec, check=opts.check))
         report["status"] = "checked" if opts.check else "success"
     except BaseException as exc:
         report.update(status="failed", error=str(exc))

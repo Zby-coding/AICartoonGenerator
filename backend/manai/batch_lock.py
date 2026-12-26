@@ -1,4 +1,4 @@
-"""Process-lifetime locks for the custom acceptance driver and its GPU service."""
+"""Process locks for acceptance runs and local GPU inference."""
 from contextlib import contextmanager
 import errno
 import os
@@ -25,3 +25,10 @@ def exclusive(path, *, wait=False):
                     raise ValueError(f"验收服务已被占用：{path.name}") from exc
                 time.sleep(.25)
         yield
+
+
+def video_worker(base):
+    """Acquire once at process entry, before either model initializes CUDA."""
+    runs = base / "runs"
+    runs.mkdir(exist_ok=True)
+    return exclusive(runs / "video-worker.lock", wait=True)
