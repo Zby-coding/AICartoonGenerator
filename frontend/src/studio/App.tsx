@@ -149,7 +149,7 @@ function App(){
       <div className="line actions">
         <button className="outline" onClick={p.engine===LOCAL?()=>changeMode(DEMO_LOCAL):close}>演示模式</button>
         {hasLocalService?<button className="primary" onClick={p.engine===LOCAL?close:()=>changeMode(LOCAL)}>本机 AI</button>:
-          <a className="link" href="http://127.0.0.1:4175/#studio" target="_blank" rel="noreferrer">打开本机工作台</a>}
+          <a className="link" href="http://127.0.0.1:4176/#studio" target="_blank" rel="noreferrer">打开本机工作台</a>}
       </div>
     </>})
   }
