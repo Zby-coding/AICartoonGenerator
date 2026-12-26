@@ -215,7 +215,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--comfy", type=Path, default=os.getenv("MANAI_COMFYUI", DEFAULT_HOME))
     parser.add_argument("--root", type=Path, default=BASE/"runs"/"local")
-    parser.add_argument("--port", type=int, default=4176)
+    parser.add_argument("--port", type=int, default=4175)
     opts = parser.parse_args()
     if not (opts.comfy / "execution.py").is_file():
         parser.error("请设置 MANAI_COMFYUI 指向 ComfyUI 目录")
