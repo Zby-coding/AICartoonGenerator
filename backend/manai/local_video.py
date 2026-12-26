@@ -1,7 +1,7 @@
 """Isolated local video and motion workers, dispatched by the existing serial GPU queue."""
 import argparse
 import asyncio
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from . import embedded_probe as wan
+from .batch_lock import exclusive
 from .pipeline import read, save
 
 PHASES = {"conditioning": "编码首帧和动作", "sampling": "采样", "decoding": "解码视频",
@@ -154,7 +155,11 @@ def main():
         (folder/subdir).mkdir(exist_ok=True)
     os.environ.update(CUDA_CACHE_PATH=str(folder/"cuda"), HF_HUB_OFFLINE="1",
                       HF_HUB_DISABLE_TELEMETRY="1", TRANSFORMERS_OFFLINE="1", DO_NOT_TRACK="1")
-    asyncio.run(run(opts.comfy.resolve(), job_dir, folder, opts.check))
+    # Different studio services have independent queues. Wait inside the
+    # cancellable child, before importing either video model.
+    video = read(job_dir/"job.json")["kind"] == "video"
+    with exclusive(wan.BASE/"runs"/"video-worker.lock", wait=True) if video else nullcontext():
+        asyncio.run(run(opts.comfy.resolve(), job_dir, folder, opts.check))
 
 
 if __name__ == "__main__":
