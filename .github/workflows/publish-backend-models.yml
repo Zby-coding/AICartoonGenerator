@@ -1,0 +1,63 @@
+name: Publish verified backend weights
+on:
+  push:
+    branches: [backend]
+    paths: [.github/workflows/publish-backend-models.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Zby-coding/AICartoonGenerator' && github.event.head_commit.message == '上传已校验的模型分卷'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: flux-2-klein-4b-fp8.safetensors
+            source: black-forest-labs/FLUX.2-klein-4b-fp8/resolve/5b4408e59397a4a37ccb46afe426d8ed86379441
+          - name: wan2.2_ti2v_5B_fp16.safetensors
+            source: Comfy-Org/Wan-2.2/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/diffusion_models
+    env:
+      MODEL: ${{ matrix.name }}
+    steps:
+      - name: Download pinned weights
+        run: |
+          curl --fail --location --retry 4 --retry-all-errors --silent --show-error \
+            --proto '=https' --proto-redir '=https' --speed-limit 4096 --speed-time 60 \
+            "https://huggingface.co/${{ matrix.source }}/$MODEL" -o model
+      - name: Verify manifest and weights, then upload to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          repo = "repos/Zby-coding/AICartoonGenerator"
+          release = f"{repo}/releases/498521469"
+          def api(path, *args):
+              return subprocess.check_output(["gh", "api", path, *args])
+          raw = api(f"{repo}/contents/backend/models/weights.json?ref={os.environ['GITHUB_SHA']}",
+                    "-H", "Accept: application/vnd.github.raw+json")
+          assert hashlib.sha256(raw).hexdigest() == "ff1073b8592bde7ebcc0376cf5aacbe744a98a9f503e91e73defecde4fac84e4"
+          spec = json.loads(raw)[os.environ["MODEL"]]
+          assert Path("model").stat().st_size == spec["size"]
+          with open("model", "rb") as src:
+              assert hashlib.file_digest(src, "sha256").hexdigest() == spec["sha256"]
+          draft = json.loads(api(release))
+          assert draft["draft"] and draft["tag_name"] == "backend-models-v1"
+          existing = {a["name"]: a for a in json.loads(api(f"{release}/assets?per_page=100"))}
+          with open("model", "rb") as src:
+              for part in spec["parts"]:
+                  name = part["name"]
+                  data = src.read(part["size"])
+                  assert len(data) == part["size"] and hashlib.sha256(data).hexdigest() == part["sha256"]
+                  asset = existing.get(name)
+                  if not asset:
+                      Path("part").write_bytes(data)
+                      asset = json.loads(api(f"https://uploads.github.com/{release}/assets?name={name}",
+                                             "-X", "POST", "-H", "Content-Type: application/octet-stream", "--input", "part"))
+                  assert asset["state"] == "uploaded" and asset["name"] == name
+                  assert asset["size"] == part["size"] and asset["digest"] == "sha256:" + part["sha256"]
+                  print("Verified", name, flush=True)
+              assert not src.read(1)
