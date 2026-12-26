@@ -181,7 +181,7 @@ async def run(opts, root, report, *, motion=None, seed=None, canvas=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--comfy", type=Path, default=os.environ.get("MANAI_COMFYUI"))
-    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--source", type=Path, default=Path.cwd(), help="已完成的分镜任务目录，默认使用当前目录")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--steps", type=int, choices=range(1, 51), default=20)
     opts = parser.parse_args(argv)
