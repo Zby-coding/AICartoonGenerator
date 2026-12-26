@@ -66,16 +66,18 @@ export function suggestLook(text:string){
   return details?.join('，').slice(0,500)||'黑色短发，浅色上衣，深色外套。神态自然，目光坚定。'
 }
 
-export function splitStory(text:string):Shot[] {
+export function splitStory(text:string,count?:number):Shot[] {
   const shots:Shot[]=seed.map(([title,scale,move,prompt,caption],img)=>
     ({title,scale,move,prompt,caption,seconds:4,status:'草稿',img}))
-  if (text.trim()===example) return shots
+  if (text.trim()===example&&!count) return shots
   const parts=text.trim().split(/(?:\r?\n)+|(?<=[。！？!?])/u).map(s=>s.trim()).filter(Boolean)
   const group=Math.max(1,Math.ceil(parts.length/60))
   const output:Shot[]=[]
-  for(let i=0;i<parts.length;i+=group){
-    const prompt=parts.slice(i,i+group).join('')
-    const index=output.length
+  const total=count??Math.ceil(parts.length/group)
+  for(let index=0;index<total;index++){
+    const start=count?Math.floor(index*parts.length/total):index*group
+    const end=count?Math.max(start+1,Math.floor((index+1)*parts.length/total)):start+group
+    const prompt=parts.slice(start,end).join('')
     output.push({...shots[index%shots.length], title:'镜头 '+num(index+1),prompt,caption:prompt.slice(0,60)})
   }
   return output

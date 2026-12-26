@@ -1,4 +1,4 @@
-import {useLayoutEffect, type ReactNode} from 'react'
+import {useLayoutEffect, useState, type ReactNode} from 'react'
 import {clearShot,duration,films,num,ratios,splitStory,steps,Stage,type Step,type Project} from './project'
 import {done,running,stateOf,stopQueue} from './queue'
 import {Frame,ShotFrame,Icon,OptionsBar,Pick,StyleTabs,type SetOption} from './ui'
@@ -33,6 +33,7 @@ interface Props {
 
 export function Studio({p,edit,update,run,generate,cancel,changeMode,notify,projects,upload,watch,show,close,modalOpen,removeShot}:Props){
   useLayoutEffect(()=>{window.scrollTo(0,0)},[p.step])
+  const [count,setCount]=useState('')
   const busy=running(p)
   const local=p.engine===LOCAL
   const hasVideo=p.shots.some(adopted)
@@ -66,7 +67,10 @@ export function Studio({p,edit,update,run,generate,cancel,changeMode,notify,proj
   function confirmStory(){
     if(!p.idea.trim()||!p.title.trim())return notify('请填写项目名称和剧本')
     if(p.confirmed)return step(Stage.role)
-    update({...resetCharacter(p),shots:splitStory(p.idea),confirmed:true,index:0,step:Stage.role})
+    const total=local&&count?Number(count):undefined
+    if(total!==undefined&&(!Number.isInteger(total)||total<1||total>120))return notify('镜头数量应为 1 至 120')
+    update({...resetCharacter(p),shots:splitStory(p.idea,total),confirmed:true,index:0,step:Stage.role})
+    setCount('')
   }
   function roleEdit(changes:Partial<Project>){
     update({...changes,...resetCharacter(p)})
@@ -115,6 +119,10 @@ export function Studio({p,edit,update,run,generate,cancel,changeMode,notify,proj
         </div>
         <label className="field">故事或剧本<textarea maxLength={20000} rows={9} placeholder="在这里输入故事…"
           disabled={busy} value={p.idea} onChange={e=>update({idea:e.target.value,confirmed:false})}/></label>
+        {local&&!p.confirmed&&<label className="field">镜头数量
+          <input type="number" min="1" max="120" value={count} disabled={busy}
+            placeholder="留空自动拆分，多于句数时复用原句，可逐镜修改" onChange={e=>setCount(e.target.value)}/>
+        </label>}
         {busy&&<p className="note">请先停止队列或等待生成完成，再修改剧本。</p>}
         <div className="line actions"><button className="outline" onClick={projects}>我的项目</button>
           <button className="primary" onClick={confirmStory}><Icon name="spark"/>确认剧本并拆分</button>
