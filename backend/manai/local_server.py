@@ -216,13 +216,19 @@ def main():
     parser.add_argument("--comfy", type=Path, default=os.getenv("MANAI_COMFYUI", DEFAULT_HOME))
     parser.add_argument("--root", type=Path, default=BASE/"runs"/"local")
     parser.add_argument("--port", type=int, default=4175)
+    parser.add_argument("--batch-worker", action="store_true")
     opts = parser.parse_args()
     if not (opts.comfy / "execution.py").is_file():
         parser.error("请设置 MANAI_COMFYUI 指向 ComfyUI 目录")
     if not (DIST / "index.html").is_file():
         parser.error("请先在 frontend 执行 npm run build")
     try:
-        asyncio.run(serve(opts))
+        if opts.batch_worker:
+            from .batch_lock import exclusive
+            with exclusive(opts.root.resolve().parent/"p22-worker.lock"):
+                asyncio.run(serve(opts))
+        else:
+            asyncio.run(serve(opts))
     except KeyboardInterrupt:
         pass
 
