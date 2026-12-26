@@ -299,7 +299,7 @@ def main(argv=None):
             spec = quality_settings(opts.quality_from, width, height, opts.steps, copy_to=root/"board.png")
             spec["source_run"] = opts.quality_from.name
         else:
-            spec = settings((BASE / "examples/story.txt").read_text("utf-8-sig"), "anime", 42,
+            spec = settings("晨光洒进窗前，云笙望向悬停的纸鹤。", "anime", 42,
                             character="云笙，25岁女性，黑色低马尾，青色长风衣",
                             motion="云笙缓慢转头望向右侧的一只白色纸鹤，纸鹤轻轻扇动纸翼，发丝随风微动，镜头轻缓推近。",
                             width=width, height=height, steps=opts.steps)
