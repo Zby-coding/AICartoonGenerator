@@ -19,7 +19,7 @@ BASE = Path(__file__).resolve().parents[1]
 EXTRAS = ("custom_sampler", "flux", "edit_model", "wan", "images", "model_advanced")
 
 
-def board_input(source):
+def board_input(source, *, studio=False):
     """Read a completed workbench job or an original probe. Never execute a saved graph."""
     if (source / "job.json").is_file():
         from .local_images import SIZES, validate
@@ -29,7 +29,7 @@ def board_input(source):
         if (job.get("id") != source.name or req["id"] != source.name or
                 job.get("kind") != "board" or req["kind"] != "board" or job.get("status") != "success"):
             raise ValueError("请选择已成功生成的分镜任务")
-        if req["ratio"] != 0:
+        if not studio and req["ratio"] != 0:
             raise ValueError("当前动态验收只支持横版分镜")
         width, height = SIZES[req["ratio"]]
         path = source / "result.png"
@@ -54,8 +54,8 @@ def board_input(source):
     return source / "board.png", old
 
 
-def quality_settings(source, width, height, steps, *, copy_to=None):
-    path, old = board_input(source)
+def quality_settings(source, width, height, steps, *, copy_to=None, studio=False):
+    path, old = board_input(source, studio=studio)
     if copy_to is not None:
         shutil.copyfile(path, copy_to)
     return settings(old["story"], old["style"], old["seed"], character=old["character"],
@@ -123,7 +123,7 @@ def configure_comfy(home, root):
     folder_paths.set_user_directory(str(root / "user"))
     folder_paths.set_temp_directory(str(root / "temp"))
     for category in ("diffusion_models", "text_encoders", "vae"):
-        folder_paths.add_model_folder_path(category, str(BASE / "models" / category), is_default=True)
+        folder_paths.add_model_folder_path(category, str(Path(os.getenv("MANAI_MODELS", BASE / "models")) / category), is_default=True)
     return args
 
 

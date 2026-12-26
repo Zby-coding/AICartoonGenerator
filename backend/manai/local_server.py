@@ -8,6 +8,11 @@ from pathlib import Path
 import re
 import sys
 import threading
+import shutil
+import select
+from tempfile import TemporaryDirectory
+
+from .sequence import export_cut
 
 from .embedded_probe import BASE, offline
 from .local_images import Conflict, EmbeddedImages, ImageQueue
@@ -15,6 +20,7 @@ from .local_images import Conflict, EmbeddedImages, ImageQueue
 DIST = BASE.parent / "frontend" / "dist"
 DEFAULT_HOME = r"D:\ComfyUIV9.5-AiDrawing\ComfyUIV9.5\ComfyUI-V9.5"
 JOB_PATH = re.compile(r"/api/images/([a-f0-9]{32})(/cancel|/image\.png)?")
+VIDEO_PATH = re.compile(r"/api/videos/([a-f0-9]{32})(/cancel|/delete|/clip\.mp4)?")
 TYPES = {".png":"image/png", ".js":"text/javascript", ".css":"text/css"}
 
 
@@ -39,6 +45,65 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def clip(self, path):
+        size = path.stat().st_size
+        first, last = 0, size-1
+        requested = self.headers.get("Range")
+        if requested:
+            match = re.fullmatch(r"bytes=([0-9]{0,16})-([0-9]{0,16})", requested)
+            if match and match[1]:
+                first = int(match[1])
+                if match[2]:
+                    last = min(last, int(match[2]))
+            elif match and match[2]:
+                first = max(0, size-int(match[2]))
+            else:
+                first = size
+            if first > last:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+        with path.open("rb") as stream:
+            self.send_response(206 if requested else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Accept-Ranges", "bytes")
+            if requested:
+                self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+            remaining = last-first+1
+            self.send_header("Content-Length", str(remaining))
+            self.end_headers()
+            stream.seek(first)
+            while remaining:
+                chunk = stream.read(min(256*1024,remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+
+    def export(self, payload):
+        if not self.server.export_slot.acquire(blocking=False):
+            raise Conflict("已有成片正在导出，请稍后再试")
+        try:
+            with TemporaryDirectory(dir=self.server.jobs.root) as temp:
+                try:
+                    result = export_cut(self.server.jobs, payload, Path(temp),
+                                        lambda: not select.select([self.connection], [], [], 0)[0])
+                except RuntimeError as exc:
+                    print(exc, flush=True)
+                    raise ValueError("成片编码失败，请检查 FFmpeg 和素材") from exc
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(result.stat().st_size))
+                self.end_headers()
+                with result.open("rb") as stream:
+                    shutil.copyfileobj(stream, self.wfile, 256*1024)
+        finally:
+            self.server.export_slot.release()
+
     def handle_request(self):
         jobs = self.server.jobs
         origin = self.server.origin
@@ -54,18 +119,35 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error":"仅允许本机同源访问"}, 403)
         path = self.path.partition("?")[0]
         match = JOB_PATH.fullmatch(path)
+        video = VIDEO_PATH.fullmatch(path)
+        if match or video:
+            task = jobs.get((match or video)[1])
+            if (task["kind"] in ("motion", "video")) != bool(video):
+                raise KeyError
         if post:
             if self.headers.get_content_type() != "application/json":
                 return self.reply({"error":"请提交 JSON"}, 415)
             payload = json.loads(body)
             if not isinstance(payload, dict):
                 raise ValueError("请求格式无效")
+            if path == "/api/export":
+                return self.export(payload)
+            if path == "/api/videos":
+                return self.reply(jobs.submit(payload, video=True))
+            if video and video[2] == "/delete":
+                return self.reply(jobs.remove_video(video[1]))
+            if video and video[2] == "/cancel":
+                return self.reply(jobs.cancel(video[1]))
             if path == "/api/images":
                 return self.reply(jobs.submit(payload))
             if match and match[2] == "/cancel":
                 return self.reply(jobs.cancel(match[1]))
+        elif video:
+            if not video[2]:
+                return self.reply(task)
+            if video[2] == "/clip.mp4" and task["kind"] == "video" and task["status"] == "success":
+                return self.clip(jobs.result(video[1]))
         elif match:
-            task = jobs.get(match[1])
             if not match[2]:
                 return self.reply(task)
             if match[2] == "/image.png" and task["status"] == "success":
@@ -102,6 +184,7 @@ def create_server(root, port):
         server.origin = f"http://127.0.0.1:{server.server_port}"
         server.assets = {"/assets/"+p.name:p for p in (DIST/"assets").glob("*") if p.suffix in TYPES}
         server.jobs = ImageQueue(root)
+        server.export_slot = threading.Lock()
         return server
     except BaseException:
         server.server_close()

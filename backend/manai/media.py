@@ -19,9 +19,9 @@ def ffmpeg() -> str:
         raise RuntimeError("缺少 FFmpeg，请安装或执行 python -m pip install imageio-ffmpeg") from exc
 
 
-def convert(*args) -> bytes:
+def convert(*args, cwd=None) -> bytes:
     result = subprocess.run([ffmpeg(), "-nostdin", "-v", "error", "-xerror", *args],
-                            capture_output=True, timeout=300)
+                            capture_output=True, timeout=300, cwd=cwd)
     if result.returncode:
         raise RuntimeError("FFmpeg " + result.stderr.decode("utf-8", "replace")[-1200:])
     return result.stdout

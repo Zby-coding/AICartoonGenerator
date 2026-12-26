@@ -1,4 +1,4 @@
-"""Durable single-GPU image queue. Only the consumer touches the embedded executor."""
+"""Durable single-GPU workbench queue. Only the consumer touches the embedded executor."""
 import asyncio
 import os
 from pathlib import Path
@@ -62,6 +62,25 @@ def validate(request):
         raise ValueError("不支持的画风")
 
 
+def validate_video(request):
+    for name in ("board", "id"):
+        if not isinstance(request[name], str) or not KEY.fullmatch(request[name]):
+            raise ValueError("无效的任务编号")
+    if request.get("kind") == "motion":
+        if (set(request) != {"id", "kind", "board", "seconds"}
+                or type(request["seconds"]) is not int or not 2 <= request["seconds"] <= 10):
+            raise ValueError("请指定分镜及有效时长")
+        return
+    if set(request) != {"id", "kind", "board", "model", "motion"} or request["kind"] != "video":
+        raise ValueError("请指定分镜、模型及动作")
+    if request["model"] not in ("h3", "wan"):
+        raise ValueError("请选择 H3 或 Wan")
+    text = request["motion"]
+    if not isinstance(text, str) or not text.strip() or len(text) > 1200:
+        raise ValueError("请填写 1 至 1200 字的动作描述")
+    text.encode("utf-8")
+
+
 class ImageQueue:
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -77,10 +96,23 @@ class ImageQueue:
             if job["id"] != key:
                 raise ValueError("任务目录与编号不符")
             self.jobs[key] = job
+            if job["kind"] in ("video", "motion") and job["status"] == "queued":
+                continue
             if job["status"] in ACTIVE:
                 self.update(key, status="failed", error="上次本机服务已中断，请重试")
-            elif job["status"] == "success" and not self.image(key).is_file():
-                self.update(key, status="failed", error="找不到生成的图片，请重试")
+            elif job["status"] == "success" and not self.result(key).is_file():
+                self.update(key, status="failed", error="找不到生成的素材，请重试")
+
+        for job in sorted(self.jobs.values(), key=lambda j: j.get("created", 0)):
+            if job["status"] == "queued":
+                self.pending.put(job["id"])
+
+    def result(self, key):
+        if self.jobs[key]["kind"] == "motion":
+            return self.root / key / "motion.txt"
+        if self.jobs[key]["kind"] == "video":
+            return self.root / key / "result.mp4"
+        return self.image(key)
 
     def image(self, key):
         return self.root / key / "result.png"
@@ -97,14 +129,21 @@ class ImageQueue:
             job = self.jobs[key]
             return {k: v for k, v in job.items() if k != "request"}
 
-    def submit(self, request):
-        validate(request)
+    def submit(self, request, *, video=False):
+        if video:
+            validate_video(request)
+        else:
+            validate(request)
         key = request["id"]
         with self.lock:
             if key in self.jobs:
                 if self.jobs[key]["request"] != request:
                     raise Conflict("任务编号已使用")
                 return self.get(key)
+            if video:
+                board = self.jobs.get(request["board"])
+                if not board or board["kind"] != "board" or board["status"] != "success":
+                    raise Conflict("请先生成分镜图")
             if "retryOf" in request:
                 previous = self.jobs.get(request["retryOf"])
                 if not previous or previous["status"] not in ("failed", "cancelled"):
@@ -127,11 +166,19 @@ class ImageQueue:
                 raise Conflict("本机队列已满，请稍后重试")
             (self.root / key).mkdir()
             job = dict(id=key, kind=request["kind"], request=request, status="queued",
-                       seed=randbits(48), step=0, total=4, phase="等待显卡", created=time.time())
+                       seed=randbits(48), step=0, total=20 if video else 4, phase="等待显卡", created=time.time())
             save(self.root / key / "job.json", job)
             self.jobs[key] = job
             self.pending.put(key)
             return self.get(key)
+
+    def remove_video(self, key):
+        with self.lock:
+            job = self.jobs[key]
+            if job["kind"] != "video" or job["status"] not in ("success", "deleted"):
+                raise Conflict("只能删除已完成的片段")
+            self.result(key).unlink(missing_ok=True)
+            return self.update(key, status="deleted")
 
     def cancel(self, key):
         with self.lock:
@@ -162,7 +209,8 @@ class ImageQueue:
                 with self.lock:
                     if self.jobs[key]["status"] == "cancelling":
                         return True
-                    self.update(key, **values)
+                    if values:
+                        self.update(key, **values)
                     return False
 
             started = time.monotonic()
@@ -171,7 +219,7 @@ class ImageQueue:
             try:
                 output = await renderer.generate(self.jobs[key], progress)
                 if output is None and self.get(key)["status"] != "cancelling":
-                    raise RuntimeError("本机推理没有返回图片，请重试")
+                    raise RuntimeError("本机推理没有返回素材，请重试")
             except Exception as exc:
                 if self.get(key)["status"] != "cancelling":
                     if not isinstance(exc, ValueError):
@@ -185,8 +233,11 @@ class ImageQueue:
                     self.update(key, status="failed", error=error, seconds=elapsed)
                 else:
                     try:
-                        output.replace(self.image(key))
-                        self.update(key, status="success", phase="完成", seconds=elapsed)
+                        output.replace(self.result(key))
+                        extra = {}
+                        if self.jobs[key]["kind"] == "motion":
+                            extra["description"] = self.result(key).read_text("utf-8")
+                        self.update(key, status="success", phase="完成", seconds=elapsed, **extra)
                     except OSError as exc:
                         self.update(key, status="failed", error=str(exc)[:320], seconds=elapsed)
             if self.pending.empty():
@@ -219,6 +270,10 @@ class EmbeddedImages:
     async def generate(self, job, progress):
         request = job["request"]
         key, kind = job["id"], job["kind"]
+        if kind in ("motion", "video"):
+            from .local_video import render
+            self.release()
+            return await render(self.home, self.root / key, job, progress)
         directory = self.root / key
         reference = request["reference"] + "/result.png" if "reference" in request else None
         if reference and not (self.root / reference).is_file():

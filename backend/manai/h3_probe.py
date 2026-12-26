@@ -54,13 +54,13 @@ def release():
     mm.soft_empty_cache(force=True)
 
 
-def condition(files, prompt):
+def condition(files, prompt, width=WIDTH, height=HEIGHT):
     import nodes
     from comfy_extras.nodes_minimax_h3 import MiniMaxH3ImageToVideo
     image = nodes.LoadImage().load_image("board.png")[0]
     clip = nodes.CLIPLoader().load_clip(files["text_encoders"]["name"], "minimax")[0]
     vae = nodes.VAELoader().load_vae(files["vae"]["name"])[0]
-    return MiniMaxH3ImageToVideo.execute(clip, vae, prompt, WIDTH, HEIGHT, LENGTH,
+    return MiniMaxH3ImageToVideo.execute(clip, vae, prompt, width, height, LENGTH,
                                          first_frame=image).result
 
 
@@ -83,11 +83,11 @@ def sample(files, positive, latent, seed, steps, *, sampler=None):
     return result["samples"].unbind()[0].cpu().contiguous()
 
 
-def decode(files, video, root):
+def decode(files, video, root, width=WIDTH, height=HEIGHT):
     import nodes
     vae = nodes.VAELoader().load_vae(files["vae"]["name"])[0]
     images = nodes.VAEDecode().decode(vae, {"samples": video})[0]
-    if tuple(images.shape) != (LENGTH, HEIGHT, WIDTH, 3):
+    if tuple(images.shape) != (LENGTH, height, width, 3):
         raise ValueError(f"Unexpected H3 output {tuple(images.shape)}")
     frames = root / "frames"
     frames.mkdir()
@@ -96,7 +96,7 @@ def decode(files, video, root):
         (frames / entry["filename"]).rename(frames / f"{i:03d}.png")
 
 
-async def run(opts, root, report):
+async def run(opts, root, report, *, motion=None, seed=None, canvas=None):
     sys.addaudithook(offline)
     args = configure_comfy(opts.comfy.resolve(), root)
     args.reserve_vram = 4.8
@@ -115,13 +115,17 @@ async def run(opts, root, report):
         print(time.strftime("%H:%M:%S"), phase, values, flush=True)
 
     check_encoder()
-    image, old = board_input(opts.source)
+    width, height = canvas or (WIDTH, HEIGHT)
+    image, old = board_input(opts.source, studio=True) if canvas else board_input(opts.source)
     shutil.copyfile(image, root / "board.png")
+    if motion is not None:
+        old["motion"] = motion
     prompt = PROMPT if image.name == "board.png" else "以 <Picture 1> 为首帧。" + prompts(old)["video"]
     files = model_files()
-    seed = (old["seed"] + 2) % 2**63
+    if seed is None:
+        seed = (old["seed"] + 2) % 2**63
     report.update(models=files, gpu=torch.cuda.get_device_name(0), comfyui=comfyui_version.__version__,
-                  source_run=opts.source.name, prompt=prompt, width=WIDTH, height=HEIGHT,
+                  source_run=opts.source.name, prompt=prompt, width=width, height=height,
                   length=LENGTH, steps=opts.steps, seed=seed, sampler="res_multistep", scheduler="simple")
     if ("minimax" not in nodes.CLIPLoader.INPUT_TYPES()["required"]["type"][0] or
             nodes_minimax_h3.temporal_shape(LENGTH)[:2] != (LENGTH, 37)):
@@ -137,7 +141,7 @@ async def run(opts, root, report):
 
     with torch.inference_mode():
         mark("conditioning")
-        positive, latent = condition(files, prompt)
+        positive, latent = condition(files, prompt, width, height)
         release()
         mark("sampling", step=0, after_conditioning=gpu())
         comfy.utils.set_progress_bar_global_hook(progress)
@@ -149,10 +153,10 @@ async def run(opts, root, report):
         release()
         save_file({"video": video}, str(root / "video.safetensors"))
         mark("decoding", after_sampling=gpu())
-        decode(files, video, root)
+        decode(files, video, root, width, height)
         release()
         mark("encoding", after_decoding=gpu())
-        media = encode(root / "frames", root / "shot.mp4", WIDTH, HEIGHT)
+        media = encode(root / "frames", root / "shot.mp4", width, height)
         mark("complete", media=media)
 
 
