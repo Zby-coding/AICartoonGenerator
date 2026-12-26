@@ -72,22 +72,22 @@ def studio_prompt(spec, stage):
                      if any(word in part for word in ("袖", "衣", "衫", "袍", "轻纱", "外套")))
     direction = {
         "actor": f"Keep the exact face, hairstyle, clothing and accessories of the first reference. {subject}。",
-        "back": f"Wide rear view, one small figure walking away from camera. Only the back is visible. "
-                "Camera directly behind the walking figure at eye level. The walkway under the feet "
-                "fills the lower foreground. Both edges converge towards the vanishing point ahead. "
-                f"Use the first reference for costume and hair only. {subject}。背对镜头，人物全身远景。",
+        "back": "Rear view of a single person. Camera directly behind the subject, face out of view. "
+                f"Use the first reference for costume and hair only. {subject}。背对镜头，遵循指定景别。",
         "hands": "First person POV. Overhead macro shot, looking straight down at the object between "
                  f"two hands entering from the bottom corners. 俯视，画面中只出现双手、袖口和物件。袖口：{cuffs}。",
         "none": "Uninhabited scene. No people, no figures, no hands. 空镜，画面中没有人物。",
     }[cue["presence"]]
     if spec.get("visual"):
-        direction += (" Reuse the object design from the other image in the new shot."
+        direction += (" Reuse only the object design from the other image. "
+                      "Do not copy hands or poses from the prop reference."
                       if cue["prop"] else " Match the architecture and landscape of the other image.")
     scene, prop = cue["scene"], cue["prop"]
     if cue["presence"] == "back" and "拱桥" in scene and "桥" in spec["story"]:
         # The arch is below the camera on the walkway, unlike in a side view.
         scene = scene.replace("拱桥", "桥上的宽阔石板路，完整连续的路面占据画面整个下半幅")
-        direction += (" Change the viewpoint to ON TOP of the bridge, centered one-point perspective, "
+        direction += (" The walkway under the feet fills the lower foreground. "
+                      "Change the viewpoint to ON TOP of the bridge, centered one-point perspective, "
                       "a single uninterrupted stone road going up to the horizon. "
                       "Balustrades on either side of the road, seen from between them.")
     if "纸鹤" in prop:
