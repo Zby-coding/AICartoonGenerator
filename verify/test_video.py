@@ -2,6 +2,7 @@ import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import numpy as np
@@ -56,6 +57,10 @@ class VideoTests(unittest.TestCase):
                 validate_video(dict(self.request, **patch))
         with self.assertRaises(Conflict):
             self.queue().submit(dict(self.request, board=uuid4().hex), video=True)
+        queue = self.queue()
+        queue.update(self.board.name, status="failed")
+        with self.assertRaises(Conflict):
+            queue.submit(self.request, video=True)
 
     def test_progress_uses_the_jobs_actual_total(self):
         for total in (12, 20):
@@ -109,6 +114,10 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(decoded(ref), decoded(output))
         self.assertEqual(len(decoded(output)), 120 * 64 * 48 * 3)
         good = output.read_bytes()
+        with patch("backend.manai.media.convert", side_effect=OSError("encoder failed")):
+            with self.assertRaises(OSError):
+                encode_frames(frames, output, 64, 48)
+        self.assertEqual(output.read_bytes(), good)
         for invalid in [frames[:-1], frames[:, :, :-1], np.zeros_like(frames)]:
             with self.assertRaises(ValueError):
                 encode_frames(invalid, output, 64, 48)

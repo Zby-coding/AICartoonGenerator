@@ -138,10 +138,10 @@ export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardP
             value={shot.caption} onChange={e=>edit({caption:e.target.value})}/></label>
           <div className="line duration">
             <ShotField label="时长" choices={[2,3,4,5,6,8,10]} value={shot.seconds} onChange={v=>edit({seconds:Number(v)})}/>
-            <button className="outline" onClick={()=>run([p.index])}><Icon name="redo"/>{retryable(shot.job)?'重试此镜':'生成此镜'}</button>
+            <button className="outline" aria-describedby="board-target" onClick={()=>run([p.index])}><Icon name="redo"/>{retryable(shot.job)?'重试此镜':'生成此镜'}</button>
           </div>
         </fieldset>
-        <p className="hint">{local?'本机 AI 根据角色图、描述、景别和运镜生成分镜图。':'演示模式仅模拟排队。台词和时长会同步到预览，画面使用预置素材。'}{' '}
+        <p className="hint"><b id="board-target">第 {num(p.index+1)} 镜</b> · {local?'本机 AI 根据角色图、描述、景别和运镜生成分镜图。':'演示模式仅模拟排队。台词和时长会同步到预览，画面使用预置素材。'}{' '}
           {src&&<a className="link" href={src} download={'分镜'+num(p.index+1)+'.png'}>下载分镜图　</a>}
           <button className="link" onClick={remove} disabled={p.shots.length<2||locked}>移除此镜</button></p>
       </aside>

@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {makeProject, LOCAL} from '../frontend/src/studio/project.ts'
-import {adopted, finishTask, needsVideo, startTasks} from '../frontend/src/studio/motion.ts'
+import {adopted, finishTask, hasCurrentTake, needsVideo, startTasks} from '../frontend/src/studio/motion.ts'
 
 function ready(){
   const p=makeProject()
@@ -20,6 +20,9 @@ test('draft selection is captured for the batch and render time never changes th
   assert.equal(batch.shots[1],p.shots[1])
   assert.equal(batch.shots[2].cut.job.profile,'draft')
   const job=batch.shots[0].cut.job
+  const changed=structuredClone(batch)
+  changed.shots[0].job.id='new-board'
+  assert.equal(finishTask(changed,{id:job.id,status:'success'}),changed)
   const first=finishTask({...batch,model:'h3',profile:undefined},{id:job.id,status:'success',elapsed:132.6})
   const take=adopted(first.shots[0])
   assert.equal(take.profile,'draft')
@@ -33,6 +36,7 @@ test('draft selection is captured for the batch and render time never changes th
   const done=finishTask(redo,{id:redo.shots[0].cut.job.id,status:'success'})
   assert.equal(adopted(done.shots[0]),take)
   assert.equal(done.shots[0].cut.takes[1].version,2)
+  assert.equal(needsVideo(done.shots[0]),false)
 })
 
 test('legacy models, motion text and failed or cancelled retries keep their semantics',()=>{
@@ -60,5 +64,6 @@ test('only ready shots without a video for the current board need generation',()
   shots[2].cut.job={status:'queued'}
   shots[3].cut.motion='  '
   shots[4].job.status='failed'
+  assert.deepEqual(shots.map(hasCurrentTake),[true,false,false,false,false,false])
   assert.deepEqual(shots.map(needsVideo),[false,true,false,false,false,true])
 })

@@ -22,9 +22,11 @@ export interface Cut {
 export function pending(job?:Task){
   return !!job&&['submitting','queued','running','cancelling'].includes(job.status)
 }
+export function hasCurrentTake(s:Shot){
+  return s.job?.status==='success'&&!!s.cut?.takes?.some(t=>t.board===s.job?.id)
+}
 export function needsVideo(s:Shot){
-  return s.job?.status==='success'&&!!s.cut?.motion?.trim()&&!pending(s.cut.job)
-    &&!s.cut.takes?.some(t=>t.board===s.job?.id)
+  return s.job?.status==='success'&&!!s.cut?.motion?.trim()&&!pending(s.cut.job)&&!hasCurrentTake(s)
 }
 export function startTasks(p:Project,indices:number[],kind:Task['kind'],replace=false):Project{
   if(p.engine!==LOCAL)throw Error('请使用本机 AI 的分镜')

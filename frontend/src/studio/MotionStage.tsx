@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import {duration,films,num,Stage,time,type Project,type Shot} from './project'
-import {adopted,choose,clipUrl,needsVideo,offset,pending,removeVersion,startTasks,type Model,type Take,type Task} from './motion'
+import {adopted,choose,clipUrl,hasCurrentTake,needsVideo,offset,pending,removeVersion,startTasks,type Model,type Take,type Task} from './motion'
 import {Icon,ShotFrame} from './ui'
 import {done,running} from './queue'
 import {Player} from './Player'
@@ -82,6 +82,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
   const inQueue=p.shots.filter(item=>pending(item.cut?.job)).length
   const working=p.shots.find(item=>item.cut?.job?.status==='running')
   const count=p.shots.filter(adopted).length
+  const reruns=p.shots.filter(hasCurrentTake).length
   useEffect(()=>{setFocus(undefined);setCompare(undefined)},[p.index])
   function change(shot:Shot){
     update({shots:p.shots.map((old,i)=>i===p.index?shot:old)})
@@ -145,7 +146,9 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
           <small className="batch-profile">批量档位 · {profile.label} · {profile.sizes[p.ratio]}</small>
           <button className="outline" disabled={!selection.length||!!waiting.length} onClick={()=>submit(selection,'video')}>生成选中镜头 ({selection.length})</button>
           {!!waiting.length&&<small className="muted">等待动作就绪 · 第 {waiting.map(i=>i+1).join('、')} 镜</small>}
-          <button className="link" disabled={!done(p)||!!inQueue} onClick={()=>submit(ids,'video')}>生成整集 · {p.shots.length} 镜</button>
+          <button className="link" disabled={!done(p)||!!inQueue} onClick={()=>submit(ids,'video')}
+            aria-describedby={reruns?'batch-warning':undefined}>生成整集 · {p.shots.length} 镜</button>
+          {!!reruns&&<small id="batch-warning" className="batch-profile">整集会重做 {reruns} 镜，保留已采用版本</small>}
         </div>
       </aside>
       <section className="box">
