@@ -19,9 +19,9 @@ def ffmpeg() -> str:
         raise RuntimeError("缺少 FFmpeg，请安装或执行 python -m pip install imageio-ffmpeg") from exc
 
 
-def convert(*args, cwd=None) -> bytes:
+def convert(*args, cwd=None, stdin=None) -> bytes:
     result = subprocess.run([ffmpeg(), "-nostdin", "-v", "error", "-xerror", *args],
-                            capture_output=True, timeout=300, cwd=cwd)
+                            input=stdin, capture_output=True, timeout=300, cwd=cwd)
     if result.returncode:
         raise RuntimeError("FFmpeg " + result.stderr.decode("utf-8", "replace")[-1200:])
     return result.stdout
@@ -53,12 +53,29 @@ def encode(root: Path, output: Path, width: int, height: int) -> dict:
         raise ValueError(f"需要连续的 {FRAMES} 张 PNG，从 000.png 开始")
     for image in images:
         check_png(image, width, height)
+    return _encode(output, width, height, "-start_number", "0", "-i", str(root / "%03d.png"))
+
+
+def encode_frames(frames, output: Path, width: int, height: int) -> dict:
+    """Quantize ComfyUI RGB frames exactly like SaveImage, without the PNG round trip."""
+    import numpy as np
+    if tuple(frames.shape) != (FRAMES, height, width, 3):
+        raise ValueError(f"视频帧尺寸或数量不符：{tuple(frames.shape)}")
+    rgb = np.empty(frames.shape, dtype=np.uint8)
+    for index, frame in enumerate(frames):
+        pixels = frame * 255.
+        np.clip(pixels, 0, 255, out=pixels)
+        rgb[index] = pixels
+    return _encode(output, width, height, "-f", "rawvideo", "-pixel_format", "rgb24",
+                   "-video_size", f"{width}x{height}", "-i", "pipe:0", stdin=memoryview(rgb).cast("B"))
+
+
+def _encode(output, width, height, *source, stdin=None):
     candidate = output.with_suffix(".partial.mp4")
     try:
-        convert("-y", "-framerate", str(FPS), "-start_number", "0",
-                "-i", str(root / "%03d.png"), "-frames:v", str(FRAMES),
+        convert("-y", "-framerate", str(FPS), *source, "-frames:v", str(FRAMES),
                 "-an", "-c:v", "libx264", "-crf", "17", "-threads", "2",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(candidate))
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(candidate), stdin=stdin)
         pixels = convert("-i", str(candidate), "-vf", "scale=64:36:flags=area,format=gray",
                          "-vsync", "0", "-f", "rawvideo", "-")
         stride = 64 * 36

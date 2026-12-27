@@ -13,7 +13,7 @@ from uuid import uuid4
 from .batch_lock import video_worker
 from .graphs import FRAMES, STAGES, make_graph, settings
 from .metrics import StageClock
-from .media import check_encoder, encode, verify_image
+from .media import check_encoder, encode, encode_frames, verify_image
 from .pipeline import read, save
 
 
@@ -93,6 +93,7 @@ def offline(event, args):
 class Events:
     """Only the local callbacks needed by the executor. No server, queue or sockets."""
     clock = None
+    on_node = None
     phases = {"model":"loading_s", "clip":"loading_s", "vae":"loading_s",
               "load":"conditioning_s", "text":"conditioning_s", "negative":"conditioning_s",
               "latent":"conditioning_s", "sample":"sampling_s", "decode":"decoding_s"}
@@ -105,6 +106,8 @@ class Events:
         if event == "executing":
             if self.clock:
                 self.clock.mark(self.phases.get(data["node"]))
+            if self.on_node:
+                self.on_node(data["node"])
             print(time.strftime("%H:%M:%S"), "node", data["node"], flush=True)
 
 
@@ -178,7 +181,7 @@ async def init(home, root, spec, *, images_only=False, events=None):
                                     cache_args={"lru": 0, "ram": 0, "ram_inactive": 0})
 
 
-async def run_graph(executor, root, stage, graph, report, *, on_sample=None, check=False):
+async def run_graph(executor, root, stage, graph, report, *, on_sample=None, check=False, direct_video=False):
     import torch
     import execution
     import comfy.utils
@@ -210,7 +213,8 @@ async def run_graph(executor, root, stage, graph, report, *, on_sample=None, che
 
     comfy.utils.set_progress_bar_global_hook(progress)
     try:
-        await executor.execute_async(graph, uid, {"client_id": "manai"}, outputs)
+        # The studio only keeps the MP4. Stop before ImageFromBatch clones the entire video.
+        await executor.execute_async(graph, uid, {"client_id": "manai"}, ["decode"] if direct_video else outputs)
     finally:
         comfy.utils.set_progress_bar_global_hook(None)
         mm.interrupt_current_processing(False)
@@ -227,6 +231,14 @@ async def run_graph(executor, root, stage, graph, report, *, on_sample=None, che
         details = [d.get("exception_message") for k, d in executor.status_messages
                    if k == "execution_error"]
         raise RuntimeError(f"{stage} failed: {details}")
+    if direct_video:
+        decoded = await executor.caches.outputs.get("decode")
+        if decoded is None or not decoded.outputs:
+            raise RuntimeError("没有取得 Wan 解码帧")
+        frames = decoded.outputs[0][0]
+        if len(frames) != FRAMES + 1:
+            raise ValueError(f"Wan 解码帧数异常：{len(frames)}")
+        return frames[:FRAMES]
     expected = FRAMES if stage == "video" else 1
     if len(images) != expected:
         raise RuntimeError(f"Expected {expected} images, received {len(images)}")
@@ -236,13 +248,21 @@ async def run_graph(executor, root, stage, graph, report, *, on_sample=None, che
     return paths
 
 
-async def probe(home, root, report, spec, *, check=False):
+async def probe(home, root, report, spec, *, check=False, studio=False):
     # asyncio on Windows creates its own loopback wakeup socket pair first.
     sys.addaudithook(offline)
     check_encoder()
     events = Events()
     if "source_run" in spec:
         events.clock = StageClock(report.setdefault("timings", {}))
+    if studio:
+        def mark(node):
+            phase = {"latent": "conditioning", "sample": "sampling", "decode": "decoding",
+                     "pack": "encoding", "done": "complete"}.get(node)
+            if phase:
+                report["phase"] = phase
+                save(root / "report.json", report)
+        events.on_node = mark
     executor = await init(home, root, spec, events=events)
     import torch
     import comfyui_version
@@ -267,17 +287,24 @@ async def probe(home, root, report, spec, *, check=False):
             else:
                 graph = make_graph(spec, kind, spec["seed"] + offset, image,
                                    prefix="raw/shot" if stage == "video" else stage)
-            files = await run_graph(executor, root, stage, graph, report, check=check)
+            files = await run_graph(executor, root, stage, graph, report, check=check,
+                                    direct_video=studio and stage == "video")
             if check:
                 return
             if stage == "video":
-                frames = root / "frames"
-                frames.mkdir()
-                for i, file in enumerate(files):
-                    file.rename(frames / f"{i:03d}.png")
                 if events.clock:
                     events.clock.mark("packing_s")
-                record["media"] = encode(frames, root / "shot.mp4", spec["width"], spec["height"])
+                if studio:
+                    mark("pack")
+                    record["media"] = encode_frames(files.cpu().numpy(), root / "shot.mp4",
+                                                    spec["width"], spec["height"])
+                    mark("done")
+                else:
+                    frames = root / "frames"
+                    frames.mkdir()
+                    for i, file in enumerate(files):
+                        file.rename(frames / f"{i:03d}.png")
+                    record["media"] = encode(frames, root / "shot.mp4", spec["width"], spec["height"])
                 if events.clock:
                     events.clock.mark(None)
                 record["file"] = "shot.mp4"

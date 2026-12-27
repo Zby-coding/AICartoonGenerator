@@ -72,14 +72,20 @@ def validate_video(request):
                 or type(request["seconds"]) is not int or not 2 <= request["seconds"] <= 10):
             raise ValueError("请指定分镜及有效时长")
         return
-    if set(request) != {"id", "kind", "board", "model", "motion"} or request["kind"] != "video":
+    if set(request) - {"profile"} != {"id", "kind", "board", "model", "motion"} or request["kind"] != "video":
         raise ValueError("请指定分镜、模型及动作")
     if request["model"] not in ("h3", "wan"):
         raise ValueError("请选择 H3 或 Wan")
+    if "profile" in request and (request["model"] != "wan" or request["profile"] != "draft"):
+        raise ValueError("试片仅支持 Wan，请检查生成档位")
     text = request["motion"]
     if not isinstance(text, str) or not text.strip() or len(text) > 1200:
         raise ValueError("请填写 1 至 1200 字的动作描述")
     text.encode("utf-8")
+
+
+def video_steps(request):
+    return 12 if request.get("profile") == "draft" else 20
 
 
 class ImageQueue:
@@ -168,7 +174,8 @@ class ImageQueue:
                 raise Conflict("本机队列已满，请稍后重试")
             (self.root / key).mkdir()
             job = dict(id=key, kind=request["kind"], request=request, status="queued",
-                       seed=randbits(48), step=0, total=20 if video else 4, phase="等待显卡", created=time.time())
+                       seed=randbits(48), step=0, total=video_steps(request) if video else 4,
+                       phase="等待显卡", created=time.time())
             save(self.root / key / "job.json", job)
             self.jobs[key] = job
             self.pending.put(key)
