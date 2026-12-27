@@ -144,7 +144,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
         </div>
       </aside>
       <section className="box">
-        <div className="line"><h3>{num(p.index+1)}　{s.title}</h3><span className="motion-tag" aria-live="polite">{status(s)}</span></div>
+        <div className="line"><h3>{s.title}</h3><span className="motion-tag" aria-live="polite">{status(s)}</span></div>
         {other&&current?<Compare takes={[current,other]}/>:current?
           <video className="take-preview" key={current.id} controls muted playsInline src={clipUrl(current.id)}/>:
           <div className={'still ratio'+p.ratio}><ShotFrame p={p} shot={s}/><span className="floater">分镜首帧</span></div>}
@@ -175,7 +175,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
           <Icon name="wand"/>AI 设计</button></div>
         <p className="motion-prompt">{s.scale} · {s.move}　{s.prompt}</p>
         <label className="field">动作与运镜
-          <textarea value={s.cut?.motion??''} rows={7} maxLength={1200}
+          <textarea value={s.cut?.motion??''} rows={4} maxLength={1200}
             disabled={!ready||busy} placeholder={busy?'正在设计本镜动作…':'描述人物动作、物体运动和镜头变化'}
             onChange={e=>change({...s,cut:{...s.cut,motion:e.target.value,motionSource:undefined}})}/></label>
         <div className="line profile-head"><h3>生成档位</h3><small>{profile.sizes[p.ratio]} · {profile.steps} 步</small></div>

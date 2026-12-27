@@ -5,6 +5,7 @@ import {imageUrl} from './images'
 import {hasLocalService} from './LocalTasks'
 
 const path={
+ previous:'M5 5v14M19 5 8 12l11 7Z',next:'M19 5v14M5 5l11 7-11 7Z',
  arrow:'M4 12h16m-7-7 7 7-7 7',up:'M12 20V4m-7 7 7-7 7 7',back:'M20 12H4m7-7-7 7 7 7',ne:'M5 19 19 5M6 5h13v13',down:'m6 9 6 6 6-6',right:'m9 6 6 6-6 6',
  plus:'M12 5v14M5 12h14',x:'m6 6 12 12M6 18 18 6',check:'m4 12 5 5L20 6',menu:'M3 5h18M3 12h18M3 19h18',
  circleplay:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M10 8l6 4-6 4Z',play:'M6 4 20 12 6 20Z',pause:'M8 5v14m8-14v14',
