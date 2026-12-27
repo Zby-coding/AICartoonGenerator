@@ -5,6 +5,7 @@ from contextlib import closing, nullcontext
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -135,6 +136,13 @@ async def launch(home, folder, work, job, progress):
                 except asyncio.TimeoutError:
                     pass
         finally:
+            if proc.returncode is None and os.name == "nt":
+                # FFmpeg can still hold the temporary MP4 open after its parent exits.
+                try:
+                    await asyncio.to_thread(subprocess.run, ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+                                            capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
             if proc.returncode is None:
                 proc.kill()
             await proc.wait()

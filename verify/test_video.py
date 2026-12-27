@@ -1,4 +1,5 @@
 import asyncio
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -8,8 +9,8 @@ from uuid import uuid4
 import numpy as np
 
 from backend.manai.local_images import Conflict, ImageQueue, validate_video
-from backend.manai.local_video import canvas, stage
-from backend.manai.media import convert, encode, encode_frames
+from backend.manai.local_video import canvas, render, stage
+from backend.manai.media import convert, encode, encode_frames, ffmpeg
 from backend.manai.pipeline import save
 
 
@@ -99,6 +100,28 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(jobs.get(first)["status"], "cancelled")
         self.assertFalse(jobs.result(first).exists())
         self.assertEqual(jobs.get(second)["status"], "success")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows locks open MP4 files")
+    def test_cancel_during_ffmpeg_releases_scratch_directory(self):
+        spawn = asyncio.create_subprocess_exec
+        opened = False
+
+        async def worker(*args, **kwargs):
+            target = self.root / args[-1] / "shot.partial.mp4"
+            return await spawn(sys.executable, "-c", "import subprocess,sys; subprocess.run(sys.argv[1:],check=True)",
+                               ffmpeg(), "-v", "error", "-re", "-f", "lavfi", "-i", "testsrc2=s=64x48:d=5",
+                               "-c:v", "libx264", str(target), **kwargs)
+
+        def cancel_when_open(**values):
+            nonlocal opened
+            opened = any(self.root.glob("*/shot.partial.mp4"))
+            return opened
+
+        with patch("asyncio.create_subprocess_exec", worker):
+            result = asyncio.run(render(self.root, self.root, self.request, cancel_when_open))
+        self.assertTrue(opened)
+        self.assertIsNone(result)
+        self.assertFalse(list(self.root.glob("tmp*")))
 
     def test_direct_encoding_matches_png_and_rejects_incomplete_or_static_frames(self):
         from PIL import Image
