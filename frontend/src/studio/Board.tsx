@@ -1,5 +1,5 @@
 import {useLayoutEffect,useRef} from 'react'
-import {clearShot,duration,num,ratios,time,Stage,type Project,type Shot} from './project'
+import {clearShot,num,ratios,time,Stage,type Project,type Shot} from './project'
 import {pending} from './motion'
 import {done,stateOf} from './queue'
 import {Frame,ShotFrame,Icon,Pick,StyleTabs,type SetOption} from './ui'
@@ -37,8 +37,9 @@ export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardP
   const local=p.engine===LOCAL
   const src=imageUrl(shot.job)
   const locked=!!shot.until||active(shot.job)||pending(shot.cut?.job)
-  const total=duration(p)
-  const start=duration(p,p.index)
+  const starts=[0]
+  for(const s of p.shots)starts.push(starts[starts.length-1]+s.seconds)
+  const total=starts[p.shots.length]
   useLayoutEffect(()=>{
     const selected=board.current!.querySelectorAll<HTMLElement>('.chosen,.current')
     function reveal(){
@@ -89,7 +90,7 @@ export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardP
       <section className="centerstage">
         <div className="box monitor">
           <div className="line">
-            <h3><span>{num(p.index+1)} / {num(p.shots.length)}</span>{shot.title}</h3>
+            <h3 aria-live="polite"><span>{num(p.index+1)} / {num(p.shots.length)}</span>{shot.title}</h3>
             <StyleTabs type={p.type} change={type=>change('type',type)}/>
           </div>
           <div className={'still ratio'+p.ratio}>
@@ -102,7 +103,7 @@ export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardP
               <button disabled={!p.index} aria-label="上一镜" onClick={()=>update({index:p.index-1})}><Icon name="previous"/></button>
               <button className="smallplay" onClick={()=>watch(p,p.index)} title="从当前镜头预览" aria-label="从当前镜头预览"><Icon name="play"/></button>
               <button disabled={p.index===p.shots.length-1} aria-label="下一镜" onClick={()=>update({index:p.index+1})}><Icon name="next"/></button>
-              <span>{time(start)} <em>/ {time(total)}</em></span>
+              <span>{time(starts[p.index])} <em>/ {time(total)}</em></span>
             </div>
             <button onClick={()=>watch(p)}><Icon name="circleplay"/>连播预览</button>
           </div>
@@ -112,7 +113,7 @@ export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardP
           <div className="clips landscape">{p.shots.map((s,i)=>
             <button style={{flex:s.seconds}} key={i} className={p.index===i?'current':''} title={s.title}
               aria-label={'镜头 '+num(i+1)+' '+s.title} aria-pressed={p.index===i} onClick={()=>update({index:i})}>
-              <time>{time(duration(p,i))}</time>
+              <time>{time(starts[i])}</time>
               <ShotFrame p={p} shot={s}/><small>{s.seconds}s</small>
             </button>)}</div>
         </div>

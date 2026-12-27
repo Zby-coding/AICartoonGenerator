@@ -120,6 +120,10 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
         <button className="primary" disabled={!done(p)||deleting} onClick={()=>update({step:Stage.edit})}>进入时间线<Icon name="arrow"/></button>
       </div>
     </div>
+    {!!inQueue&&<div className="box motion-queue line"><span aria-live="polite">
+      {working?working.title+' · '+status(working):'本机队列'}
+      {working?.cut?.job?.kind==='video'&&' · '+renderName(working.cut.job)}　剩余 {inQueue} 项</span>
+      <button className="link" onClick={()=>cancel()}>停止队列</button></div>}
     <div className="motion-grid">
       <aside className="box">
         <div className="line shot-heading"><h3>镜头列表</h3>
@@ -138,6 +142,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
           </div>)}
         </div>
         <div className="motion-stack">
+          <small className="batch-profile">批量档位 · {profile.label} · {profile.sizes[p.ratio]}</small>
           <button className="outline" disabled={!selection.length||!!waiting.length} onClick={()=>submit(selection,'video')}>生成选中镜头 ({selection.length})</button>
           {!!waiting.length&&<small className="muted">等待动作就绪 · 第 {waiting.map(i=>i+1).join('、')} 镜</small>}
           <button className="link" disabled={!done(p)||!!inQueue} onClick={()=>submit(ids,'video')}>生成整集 · {p.shots.length} 镜</button>
@@ -203,9 +208,6 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
         </div>}
       </aside>
     </div>
-    {!!inQueue&&<div className="box motion-queue line"><span aria-live="polite">
-      {working?working.title+' · '+status(working):'本机队列'}　剩余 {inQueue} 项</span>
-      <button className="link" onClick={()=>cancel()}>停止队列</button></div>}
   </section>
 }
 

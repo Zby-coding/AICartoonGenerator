@@ -73,7 +73,7 @@ export function ShotFrame({p,shot}:{p:Project;shot:Shot}){
   return <Frame index={shot.img} type={p.type} local={p.engine===LOCAL} src={imageUrl(shot.job)}/>
 }
 
-const settings = {type: films, ratio: ratios, engine: engines}
+const settings = {type: films, ratio: ratios, engine: ['本地演示','云端演示',engines[LOCAL]]}
 const labels = {type:'创作类型',ratio:'画面比例',engine:'生成方式'}
 export type SetOption = (field:keyof Options, value:number) => void
 export function Pick({field,value,change}: {field:keyof Options; value:number; change:SetOption}) {
@@ -81,7 +81,7 @@ export function Pick({field,value,change}: {field:keyof Options; value:number; c
   return <label className="pick"><Icon name={icon}/>{settings[field][value]}<Icon name="down"/>
     <select aria-label={labels[field]} value={value} onChange={e=>change(field,Number(e.target.value))}>
       {settings[field].map((text,i)=>field==='engine'&&i===LOCAL&&!hasLocalService?null:
-        <option key={i} value={i}>{text}{field==='engine'&&hasLocalService?(i===LOCAL?'（真实生成）':'（演示）'):''}</option>)}
+        <option key={i} value={i}>{text}{field==='engine'&&i===LOCAL?'（真实生成）':''}</option>)}
     </select>
   </label>
 }
