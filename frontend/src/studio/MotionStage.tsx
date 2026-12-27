@@ -21,7 +21,7 @@ const profiles={
   h3:{label:'高质量',steps:20,sizes:['1344×768','768×1344','768×768']}
 }
 function renderName(t:Pick<Take,'model'|'profile'>){
-  return t.profile==='draft'?'Wan 试片':models[t.model]
+  return (t.model==='wan'?'Wan 2.2':'H3')+' · '+profiles[t.profile??t.model].label
 }
 
 function status(s:Shot){
@@ -69,9 +69,9 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
   const job=s.cut?.job
   const busy=pending(job)
   const ready=s.job?.status==='success'
-  const list=s.cut?.takes??[]
+  const list=[...s.cut?.takes??[]].reverse()
   const chosen=adopted(s)
-  const current=list.find(t=>t.id===focus)??chosen??list.at(-1)
+  const current=list.find(t=>t.id===focus)??chosen??list.find(t=>t.board===s.job?.id)
   const other=list.find(t=>t.id===compare&&t.id!==current?.id)
   const model=p.model??'h3'
   const mode=model==='wan'&&p.profile==='draft'?'draft':model
@@ -129,11 +129,11 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
             {selection.length===ids.length?'清空选择':'全选'}</button></div>
         <div className="motion-shots">
           {p.shots.map((item,i)=><div key={i} className={i===p.index?'is-current':''}>
-            <input type="checkbox" aria-label={'选择镜头 '+num(i+1)} disabled={!ids.includes(i)}
-              checked={selection.includes(i)} onChange={e=>setSelection(e.target.checked?[...selection,i]:selection.filter(n=>n!==i))}/>
+            <label><input type="checkbox" aria-label={'选择镜头 '+num(i+1)} disabled={item.job?.status!=='success'}
+              checked={selection.includes(i)} onChange={e=>setSelection(e.target.checked?[...selection,i]:selection.filter(n=>n!==i))}/></label>
             <button onClick={()=>update({index:i})} aria-pressed={i===p.index}>
               <ShotFrame p={p} shot={item}/>
-              <span><b>{num(i+1)}　{item.title}</b><small>{item.seconds}s · {status(item)}</small></span>
+              <span><b>{item.title==='镜头 '+num(i+1)?item.title:num(i+1)+'　'+item.title}</b><small>{item.seconds}s · {status(item)}</small></span>
             </button>
           </div>)}
         </div>
@@ -153,7 +153,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
           <button className="link" disabled={!chosen||deleting} onClick={()=>change(choose(s))}>改用静帧</button>
         </div>
         {list.length===0?<p className="muted">首次生成成功后自动采用。重做会保留原版本，可对比后再切换。</p>:
-          <div className="version-list">{[...list].reverse().map(t=>
+          <div className="version-list">{list.map(t=>
             <div key={t.id} className={current?.id===t.id?'viewing':''}>
               <button className="version-name" onClick={()=>{setFocus(t.id);setCompare(undefined)}}>
                 <Icon name="circleplay"/>V{t.version} · {renderName(t)}
@@ -167,7 +167,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
               <button className="muted" disabled={chosen===t||deleting} onClick={()=>void discard(t)}>删除</button>
             </div>)}</div>}
         {current&&<details className="take-info"><summary>查看 V{current.version} 的生成参数</summary>
-          <p>{current.motion}</p><small>{renderName(current)} · {profiles[current.profile??current.model].steps} 步 · 5 秒 · 24 fps · 种子 {current.seed}</small></details>}
+          <p>{current.motion}</p><small>{models[current.model]} · {profiles[current.profile??current.model].steps} 步 · 5 秒 · 24 fps · 种子 {current.seed}</small></details>}
       </section>
       <aside className="box">
         <div className="line"><h3>动作设计</h3><button className="link" disabled={!ready||busy}
@@ -196,8 +196,9 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
           <progress aria-label="本镜采样进度" max={job.total??20} value={job.phase==='采样'?job.step:undefined}/>
           <button className="outline" disabled={job.cancelRequested} onClick={()=>cancel(job.id)}>取消本镜任务</button>
         </div>:<div className="motion-stack">
-          <button className="primary" disabled={!ready||!s.cut?.motion?.trim()} onClick={()=>submit([p.index],'video')}>
-            <Icon name="film"/>{list.length?'重做本镜视频':'生成本镜视频'}</button>
+          <button className="primary" disabled={!ready||!s.cut?.motion?.trim()} aria-label={list.length?'重做本镜视频':'生成本镜视频'}
+            aria-describedby="render-target" onClick={()=>submit([p.index],'video')}>
+            <Icon name="film"/>{list.length?'重做':'生成'}<span id="render-target">第 {num(p.index+1)} 镜 · {profile.label}</span></button>
           {!ready&&<p className="hint">请先返回分镜编辑，生成本镜首帧。</p>}
         </div>}
       </aside>

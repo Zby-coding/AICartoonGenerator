@@ -105,7 +105,8 @@ export function Studio({p,edit,update,run,generate,cancel,changeMode,notify,proj
   }
   return <main id="studio">
     <div className={local?"stepbar six":"stepbar"}>{stages.map((i,n)=>
-      <button key={steps[i]} aria-label={steps[i]} aria-current={n===stageIndex?'step':undefined} onClick={()=>step(i)}
+      <button key={steps[i]} aria-label={steps[i]} data-short={['剧本','角色','分镜','队列','导出','动态','精剪'][i]}
+        aria-current={n===stageIndex?'step':undefined} onClick={()=>step(i)}
         className={n===stageIndex?'now':n<stageIndex?'past':''}><span>{n<stageIndex?<Icon name="check"/>:n+1}</span>{steps[i]}</button>)}</div>
     <div className="studioarea">
       {p.step===Stage.script&&<section className="box stage">
