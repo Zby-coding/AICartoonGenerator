@@ -31,6 +31,7 @@ export interface Shot {
 }
 export interface Project extends Options {
   model?:Model
+  profile?:'draft'
   otherCharacter?:ImageJob
   otherLocked?:boolean
   approveOnReady?:boolean
@@ -87,7 +88,7 @@ export function makeProject(text=example, options=defaults, step:Step=Stage.boar
   const idea=text.trim()||example
   const demo=idea===example
   return {
-    ...options, idea, title:demo?'云上来信':idea.split(/[\n，。！？]/)[0].slice(0,16)||'新故事',
+    ...options, model:'wan', idea, title:demo?'云上来信':idea.split(/[\n，。！？]/)[0].slice(0,16)||'新故事',
     role:demo?'云笙':'主角', look:demo||options.engine===LOCAL?suggestLook(idea):'', shots:demo?splitStory(idea):[],
     confirmed:demo,locked:demo&&options.engine!==LOCAL,
     step:!demo?Stage.script:options.engine===LOCAL&&step>Stage.role?Stage.role:step,index:demo?2:0

@@ -1,9 +1,10 @@
 import {LOCAL,type Project,type Shot} from './project.ts'
 
 export type Model='h3'|'wan'
-export type Take={id:string;board:string;model:Model;motion:string;version:number;seed?:number}
-export type Task={
-  id:string; board:string; kind:'video'|'motion';model:Model;motion:string;seconds:number
+type Render={model:Model;profile?:'draft';elapsed?:number}
+export type Take=Render & {id:string;board:string;motion:string;version:number;seed?:number}
+export type Task=Render & {
+  id:string; board:string; kind:'video'|'motion';motion:string;seconds:number
   status:'submitting'|'queued'|'running'|'cancelling'|'success'|'failed'|'cancelled'
   phase?:string;step?:number;total?:number;error?:string;description?:string;seed?:number
   offline?:boolean;cancelRequested?:boolean
@@ -33,7 +34,8 @@ export function startTasks(p:Project,indices:number[],kind:Task['kind'],replace=
     if(kind==='motion'&&motion&&!replace)return s
     if(kind==='video'&&!motion)throw Error('请先补齐第 '+(i+1)+' 镜的动作')
     const job:Task={id:crypto.randomUUID().replaceAll('-',''),board:s.job.id,
-      kind,model:p.model??'h3',motion,seconds:s.seconds,status:'submitting'}
+      kind,model:p.model??'h3',motion,seconds:s.seconds,status:'submitting',
+      profile:kind==='video'&&p.model==='wan'?p.profile:undefined}
     return {...s,cut:{...s.cut,job}}
   })
   return {...p,shots}
@@ -52,9 +54,9 @@ export function finishTask(p:Project,reply:Partial<Task>&Pick<Task,'id'|'status'
     cut.job=undefined
   }
   if(job.status==='success'&&job.kind==='video'){
-    const {id,board,motion,model,seed}=job
+    const {id,board,motion,model,profile,elapsed,seed}=job
     const version=cut.nextVersion??1
-    cut.takes=[...cut.takes??[],{id,board,motion,model,seed,version}]
+    cut.takes=[...cut.takes??[],{id,board,motion,model,profile,elapsed,seed,version}]
     cut.nextVersion=version+1
     if(!cut.takes.slice(0,-1).some(t=>t.board===board))cut.selected=id
     cut.job=undefined

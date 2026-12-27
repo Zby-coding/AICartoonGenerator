@@ -18,9 +18,14 @@
 .motion-tag{font-size:12px;background:#efeafe;color:#6237cd;border-radius:14px;padding:4px 11px;white-space:nowrap}
 .motion-prompt{color:var(--quiet);background:var(--panel);border-radius:10px;margin:14px 0;padding:10px 14px;max-height:100px;overflow:auto;overflow-wrap:anywhere}
 .motion-grid textarea{width:100%;min-height:134px;resize:vertical;line-height:1.7}
-.motion-profile{background:var(--panel);border-radius:12px;padding:4px;margin:16px 0 14px}
-.motion-profile button{flex:1;height:36px;color:var(--quiet)}
+.profile-head{margin:18px 0 9px}
+.profile-head small,.render-status small,.elapsed{color:var(--quiet);font-variant-numeric:tabular-nums}
+.motion-profile{background:var(--panel);border-radius:12px;padding:4px;margin:0 0 10px;gap:3px}
+.motion-profile button{flex:1;height:38px;color:var(--quiet);font-size:13px}
 .motion-profile button[aria-pressed=true]{color:var(--primary);background:white;box-shadow:0 1px 5px #25163b18;font-weight:600}
+.draft-note{font-size:13px;color:#6541b2;margin:10px 0;line-height:1.7}
+.elapsed{display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap}
+.render-status{color:var(--primary);font-size:13px;flex-wrap:wrap}
 .model-select summary,.take-info summary{cursor:pointer;color:var(--quiet)}
 .model-select label{display:block;margin-top:12px}
 .model-select select,.cut-options select{display:block;width:100%}

@@ -15,6 +15,15 @@ type Props={
 }
 
 const models={wan:'Wan 2.2 TI2V-5B',h3:'MiniMax H3'}
+const profiles={
+  draft:{label:'极速试片',steps:12,sizes:['640×352','352×640','480×480']},
+  wan:{label:'快速',steps:20,sizes:['1280×704','704×1280','928×928']},
+  h3:{label:'高质量',steps:20,sizes:['1344×768','768×1344','768×768']}
+}
+function renderName(t:Pick<Take,'model'|'profile'>){
+  return t.profile==='draft'?'Wan 试片':models[t.model]
+}
+
 function status(s:Shot){
   if(s.job?.status!=='success')return '等待分镜'
   const job=s.cut?.job
@@ -42,7 +51,7 @@ function Compare({takes}:{takes:Take[]}){
     <div className="compare-pair">{takes.map(t=>
       <figure key={t.id}>
         <video controls muted playsInline src={clipUrl(t.id)}/>
-        <figcaption>V{t.version} · {models[t.model]}</figcaption>
+        <figcaption>V{t.version} · {renderName(t)}</figcaption>
       </figure>)}</div>
     <div className="motion-buttons">
       <button className="outline" onClick={()=>sync(true)}><Icon name="play"/>同步重播</button>
@@ -65,6 +74,8 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
   const current=list.find(t=>t.id===focus)??chosen??list.at(-1)
   const other=list.find(t=>t.id===compare&&t.id!==current?.id)
   const model=p.model??'h3'
+  const mode=model==='wan'&&p.profile==='draft'?'draft':model
+  const profile=profiles[mode]
   const ids=p.shots.flatMap((item,i)=>item.job?.status==='success'?[i]:[])
   const waiting=selection.filter(i=>pending(p.shots[i].cut?.job)||!p.shots[i].cut?.motion?.trim())
   const inQueue=p.shots.filter(item=>pending(item.cut?.job)).length
@@ -81,7 +92,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
       const next=startTasks(p,targets,kind,replace)
       if(next.shots.every((item,i)=>item===p.shots[i]))return notify('已完成动作设计')
       if(kind==='video'&&targets.length>1&&!window.confirm(
-        '使用 '+models[model]+' 逐一生成 '+targets.length+' 个片段？已采用的版本将保留。本机推理可能需要数小时。'))return
+        '使用 '+profile.label+'（'+profile.sizes[p.ratio]+'，'+profile.steps+' 步）逐一生成 '+targets.length+' 个片段？已采用的版本将保留。'))return
       update(next)
       if(kind==='video')setSelection([])
     }catch(error){notify((error as Error).message)}
@@ -130,7 +141,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
         </div>
       </aside>
       <section className="box">
-        <div className="line"><h3>{num(p.index+1)}　{s.title}</h3><span className="motion-tag">{status(s)}</span></div>
+        <div className="line"><h3>{num(p.index+1)}　{s.title}</h3><span className="motion-tag" aria-live="polite">{status(s)}</span></div>
         {other&&current?<Compare takes={[current,other]}/>:current?
           <video className="take-preview" key={current.id} controls muted playsInline src={clipUrl(current.id)}/>:
           <div className={'still ratio'+p.ratio}><ShotFrame p={p} shot={s}/><span className="floater">分镜首帧</span></div>}
@@ -142,8 +153,9 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
           <div className="version-list">{[...list].reverse().map(t=>
             <div key={t.id} className={current?.id===t.id?'viewing':''}>
               <button className="version-name" onClick={()=>{setFocus(t.id);setCompare(undefined)}}>
-                <Icon name="circleplay"/>V{t.version} · {models[t.model]}
+                <Icon name="circleplay"/>V{t.version} · {renderName(t)}
               </button>
+              {t.elapsed!==undefined&&<small className="elapsed"><Icon name="time"/>用时 {time(Math.round(t.elapsed))}</small>}
               {chosen?.id===t.id?<b>已采用</b>:t.board===s.job?.id?
                 <button className="link" disabled={deleting} onClick={()=>{change(choose(s,t.id));setFocus(t.id);setCompare(undefined)}}>采用 V{t.version}</button>:
                 <small>旧分镜</small>}
@@ -152,7 +164,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
               <button className="muted" disabled={chosen===t||deleting} onClick={()=>void discard(t)}>删除</button>
             </div>)}</div>}
         {current&&<details className="take-info"><summary>查看 V{current.version} 的生成参数</summary>
-          <p>{current.motion}</p><small>种子 {current.seed} · 5 秒 · 24 fps</small></details>}
+          <p>{current.motion}</p><small>{renderName(current)} · {profiles[current.profile??current.model].steps} 步 · 5 秒 · 24 fps · 种子 {current.seed}</small></details>}
       </section>
       <aside className="box">
         <div className="line"><h3>动作设计</h3><button className="link" disabled={!ready||busy}
@@ -163,18 +175,22 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
           <textarea value={s.cut?.motion??''} rows={7} maxLength={1200}
             disabled={!ready||busy} placeholder={busy?'正在设计本镜动作…':'描述人物动作、物体运动和镜头变化'}
             onChange={e=>change({...s,cut:{...s.cut,motion:e.target.value,motionSource:undefined}})}/></label>
-        <div className="motion-profile" aria-label="生成质量">
-          {(['wan','h3'] as const).map(m=><button key={m} aria-pressed={model===m}
-            onClick={()=>update({model:m})}>{m==='wan'?'快速':'高质量'}</button>)}
+        <div className="line profile-head"><h3>生成档位</h3><small>{profile.sizes[p.ratio]} · {profile.steps} 步</small></div>
+        <div className="motion-profile" role="group" aria-label="生成质量">
+          {(['draft','wan','h3'] as const).map(m=><button key={m} aria-pressed={mode===m}
+            onClick={()=>update({model:m==='draft'?'wan':m,profile:m==='draft'?'draft':undefined})}>
+            {profiles[m].label}</button>)}
         </div>
+        {mode==='draft'&&<p className="draft-note">低分辨率试片，适合检查动作与运镜。定稿前可切换档位重做。</p>}
         <details className="model-select"><summary>高级设置 · {models[model]}</summary>
-          <label>视频模型<select aria-label="视频模型" value={model} onChange={e=>update({model:e.target.value as Model})}>
+          <label>视频模型<select aria-label="视频模型" value={model} onChange={e=>update({model:e.target.value as Model,profile:undefined})}>
             <option value="wan">{models.wan}</option><option value="h3">{models.h3}</option></select></label>
         </details>
         <p className="hint">原片 5 秒 · 24 fps · 无声<br/>入片 {s.seconds} 秒，{s.seconds>5?'可选择定格或循环':s.seconds<5?'可在时间线调整入点':'原速播放'}。</p>
         {job?.error&&<p role="alert" className="job-error">{job.error}</p>}
         {busy&&job?<div className="motion-stack">
-          <progress max={job.total??20} value={job.step||undefined}/>
+          <div className="line render-status"><b>{status(s)}</b><small>{job.kind==='video'?renderName(job):'动作设计'}</small></div>
+          <progress aria-label="本镜采样进度" max={job.total??20} value={job.phase==='采样'?job.step:undefined}/>
           <button className="outline" disabled={job.cancelRequested} onClick={()=>cancel(job.id)}>取消本镜任务</button>
         </div>:<div className="motion-stack">
           <button className="primary" disabled={!ready||!s.cut?.motion?.trim()} onClick={()=>submit([p.index],'video')}>
@@ -217,7 +233,7 @@ export function CutStage({p,update}:Pick<Props,'p'|'update'>){
     <div className="cut-options">
       <label>素材<select value={video?.id??''} onChange={e=>patch(choose(s,e.target.value||undefined))}>
         <option value="">静帧</option>
-        {s.cut?.takes?.filter(t=>t.board===s.job?.id).map(t=><option value={t.id} key={t.id}>V{t.version} · {models[t.model]}</option>)}
+        {s.cut?.takes?.filter(t=>t.board===s.job?.id).map(t=><option value={t.id} key={t.id}>V{t.version} · {renderName(t)}</option>)}
       </select></label>
       <label>入片时长<select value={s.seconds} onChange={e=>patch({seconds:Number(e.target.value)})}>
         {[2,3,4,5,6,8,10].map(t=><option value={t} key={t}>{t} 秒</option>)}</select></label>

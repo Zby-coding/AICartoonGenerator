@@ -25,8 +25,8 @@ export function LocalTasks({db,setDb}:{db:Library;setDb:UpdateLibrary}){
 
 function taskPayload(project:Project,job:ImageJob|Task,shot?:Shot){
   if(!('board' in job))return requestFor(project,job,shot)
-  const {id,kind,board,motion,model,seconds}=job
-  return kind==='motion'?{id,kind,board,seconds}:{id,kind,board,motion,model}
+  const {id,kind,board,motion,model,profile,seconds}=job
+  return kind==='motion'?{id,kind,board,seconds}:{id,kind,board,motion,model,profile}
 }
 
 function Watch({index,project,job,shot,setDb}:WatchProps){
@@ -63,7 +63,7 @@ function Watch({index,project,job,shot,setDb}:WatchProps){
           return
         }
         if(data.id!==job.id||data.kind!==job.kind)throw Error('任务响应不匹配')
-        publish('board' in job?{...job,...data,offline:false}:data)
+        publish('board' in job?{...job,...data,seconds:job.seconds,elapsed:data.seconds,offline:false}:data)
       }catch{
         if(!stopped)publish({...current,offline:true})
       }finally{clearTimeout(timeout)}
