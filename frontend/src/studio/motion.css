@@ -7,6 +7,9 @@
 .motion-buttons,.motion-stack,.version-list>div,.motion-profile{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .motion-buttons .outline,.motion-buttons .primary,.motion-stack button{border-radius:12px}
 .motion-stack{margin-top:18px;flex-direction:column;align-items:stretch}
+.motion-grid .shot-heading{gap:6px;flex-wrap:wrap}
+.shot-heading h3{margin-right:auto}
+.shot-heading .link{font-size:13px}
 .motion-shots{margin:14px -8px 0;max-height:54vh;overflow-y:auto;scrollbar-width:thin}
 .motion-shots>div{display:flex;align-items:center;gap:9px;padding:10px 8px;border-radius:10px}
 .motion-shots>div.is-current,.version-list .viewing{background:var(--pale)}

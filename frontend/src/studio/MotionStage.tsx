@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import {duration,films,num,Stage,time,type Project,type Shot} from './project'
-import {adopted,choose,clipUrl,offset,pending,removeVersion,startTasks,type Model,type Take,type Task} from './motion'
+import {adopted,choose,clipUrl,needsVideo,offset,pending,removeVersion,startTasks,type Model,type Take,type Task} from './motion'
 import {Icon,ShotFrame} from './ui'
 import {done,running} from './queue'
 import {Player} from './Player'
@@ -77,6 +77,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
   const mode=model==='wan'&&p.profile==='draft'?'draft':model
   const profile=profiles[mode]
   const ids=p.shots.flatMap((item,i)=>item.job?.status==='success'?[i]:[])
+  const missing=ids.filter(i=>needsVideo(p.shots[i]))
   const waiting=selection.filter(i=>pending(p.shots[i].cut?.job)||!p.shots[i].cut?.motion?.trim())
   const inQueue=p.shots.filter(item=>pending(item.cut?.job)).length
   const working=p.shots.find(item=>item.cut?.job?.status==='running')
@@ -121,7 +122,9 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
     </div>
     <div className="motion-grid">
       <aside className="box">
-        <div className="line"><h3>镜头列表</h3>
+        <div className="line shot-heading"><h3>镜头列表</h3>
+          <button className="link" disabled={!missing.length} title="只勾选动作就绪、当前分镜还没有视频的镜头"
+            onClick={()=>setSelection(missing)}>选未生成</button>
           <button className="link" onClick={()=>setSelection(selection.length===ids.length?[]:ids)}>
             {selection.length===ids.length?'清空选择':'全选'}</button></div>
         <div className="motion-shots">

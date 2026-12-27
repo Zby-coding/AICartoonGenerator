@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {makeProject, LOCAL} from '../frontend/src/studio/project.ts'
-import {adopted, finishTask, startTasks} from '../frontend/src/studio/motion.ts'
+import {adopted, finishTask, needsVideo, startTasks} from '../frontend/src/studio/motion.ts'
 
 function ready(){
   const p=makeProject()
@@ -51,4 +51,14 @@ test('legacy models, motion text and failed or cancelled retries keep their sema
   p.shots[1].cut.motion=' '
   assert.throws(()=>startTasks(p,[0,1],'video'),/第 2 镜/)
   assert.equal(p.shots[0].cut.job,undefined)
+})
+
+test('only ready shots without a video for the current board need generation',()=>{
+  const {shots}=ready()
+  shots[0].cut.takes=[{board:shots[0].job.id}]
+  shots[1].cut.takes=[{board:'old'}]
+  shots[2].cut.job={status:'queued'}
+  shots[3].cut.motion='  '
+  shots[4].job.status='failed'
+  assert.deepEqual(shots.map(needsVideo),[false,true,false,false,false,true])
 })
