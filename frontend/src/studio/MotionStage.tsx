@@ -71,6 +71,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
   const ready=s.job?.status==='success'
   const list=[...s.cut?.takes??[]].reverse()
   const chosen=adopted(s)
+  const action=hasCurrentTake(s)?'重做':'生成'
   const current=list.find(t=>t.id===focus)??chosen??list.find(t=>t.board===s.job?.id)
   const other=list.find(t=>t.id===compare&&t.id!==current?.id)
   const model=p.model??'h3'
@@ -192,7 +193,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
             onClick={()=>update({model:m==='draft'?'wan':m,profile:m==='draft'?'draft':undefined})}>
             {profiles[m].label}</button>)}
         </div>
-        {mode==='draft'&&<p className="draft-note">低分辨率试片，适合检查动作与运镜。定稿前可切换档位重做。</p>}
+        {mode==='draft'&&<p className="draft-note">低分辨率预览。换档重做后，动作和构图可能变化，定稿前请对比并采用新版。</p>}
         <details className="model-select"><summary>高级设置 · {models[model]}</summary>
           <label>视频模型<select aria-label="视频模型" value={model} onChange={e=>update({model:e.target.value as Model,profile:undefined})}>
             <option value="wan">{models.wan}</option><option value="h3">{models.h3}</option></select></label>
@@ -204,9 +205,9 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
           <progress aria-label="本镜采样进度" max={job.total??20} value={job.phase==='采样'?job.step:undefined}/>
           <button className="outline" disabled={job.cancelRequested} onClick={()=>cancel(job.id)}>取消本镜任务</button>
         </div>:<div className="motion-stack">
-          <button className="primary" disabled={!ready||!s.cut?.motion?.trim()} aria-label={list.length?'重做本镜视频':'生成本镜视频'}
+          <button className="primary" disabled={!ready||!s.cut?.motion?.trim()} aria-label={action+'本镜视频'}
             aria-describedby="render-target" onClick={()=>submit([p.index],'video')}>
-            <Icon name="film"/>{list.length?'重做':'生成'}<span id="render-target">第 {num(p.index+1)} 镜 · {profile.label}</span></button>
+            <Icon name="film"/>{action}<span id="render-target">第 {num(p.index+1)} 镜 · {profile.label}</span></button>
           {!ready&&<p className="hint">请先返回分镜编辑，生成本镜首帧。</p>}
         </div>}
       </aside>
