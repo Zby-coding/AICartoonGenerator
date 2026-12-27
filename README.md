@@ -43,6 +43,20 @@ $python = "$env:MANAI_COMFYUI\python\python.exe"
 
 打开 [本机工作台](http://127.0.0.1:4175/#studio)，选择「本机 AI」。服务直接加载 ComfyUI，无需另开 8188 端口。
 
+## 快速检查每镜动作
+
+生成分镜图后进入「动态视频」，确认动作描述，选择档位。新项目默认用「快速」。已有项目沿用保存的设置，未指定模型的旧项目仍使用 H3。
+
+| 工作台档位 | 模型 | 横版源片 | 采样步数 |
+| --- | --- | --- | --- |
+| 极速试片 | Wan 2.2 | 640×352 | 12 |
+| 快速 | Wan 2.2 | 1280×704 | 20 |
+| 高质量 | MiniMax H3 | 1344×768 | 20 |
+
+三档均生成 5 秒、24 fps 的无声视频。「选未生成」只勾选动作已就绪且当前首帧还没有视频的镜头。「生成整集」会重做已有镜头。首版自动采用，之后重做会保留当前选择。试片确认运镜后，切换档位重做并采用新版，再导出 MP4。直接导出试片会保留其原有的细节水平。
+
+在项目根目录运行 `python -B -X utf8 -m unittest discover -s verify -v` 和 `node --experimental-strip-types --test verify/motion.test.mjs` 可验证生成参数、取消、视频编码和版本选择。Python 检查需要 NumPy、Pillow 和 FFmpeg。
+
 ## 项目文档
 
 [文档总览](asset/docs/README.md) · [分镜创作术语表](asset/docs/01-产品与术语/GLOSSARY.md) · [P2.2 任务索引](asset/docs/04-规格与任务/P2.2-DECISIONS.md#已发布任务卡)
