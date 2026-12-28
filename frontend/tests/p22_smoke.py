@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 
 from local_ui import host
 from video_ui import Renderer
-from p22 import exercise, read
+from p22 import exercise, read, resume, save
 from accept_media import check_pictures
 from p22_evidence import verify
 
@@ -21,6 +21,29 @@ if __name__ == "__main__":
         assert models == ["wan", "wan", "h3", "wan"], models
         assert [item["ratio"] for item in results] == [2, 1]
         assert all(item["frames"] == 240 for item in results)
+        previous = dict(status="failed", error="测试中断")
+        save(root/"acceptance.json", previous)
+        video = next(root.glob("*/result.mp4"))
+        for path in (video, root/"2.json"):
+            original = path.read_bytes()
+            path.write_bytes(original + b" ")
+            try:
+                resume(root)
+            except ValueError as error:
+                assert "校验" in str(error)
+            else:
+                raise AssertionError("modified media or project resumed")
+            assert read(root/"acceptance.json") == previous and not list(root.glob("interrupted-*.json"))
+            path.write_bytes(original)
+        resume(root)
+        assert read(next(root.glob("interrupted-*.json"))) == previous
+        save(root/"acceptance.json", dict(status="pass"))
+        try:
+            resume(root)
+        except ValueError as error:
+            assert "只读" in str(error)
+        else:
+            raise AssertionError("successful batch was reopened")
         first, second = read(root/"2-cut.json")["shots"]
         for wrong in (dict(first, tail="hold"), dict(first, clip=None)):
             try:

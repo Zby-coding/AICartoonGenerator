@@ -15,7 +15,63 @@ sys.path.insert(0, str(BACKEND))
 from manai.pipeline import read, save
 from accept_media import check_pictures, inspect_export
 from manai.metrics import checksum
-from p22_evidence import verify
+from p22_batch import output_file
+from p22_catalog import evidence, load_job, studio_project
+from p22_evidence import verified_jobs, verify
+
+
+def adopted_files(root):
+    files = []
+    boards = {}
+    for ratio in (2, 1):
+        if ratio == 1 and not (root/"1.json").exists():
+            continue
+        state = f"{ratio}.json"
+        project = studio_project(read(evidence(root, state)))
+        if project["engine"] != 2 or project["ratio"] != ratio or project["type"] != ratio-1:
+            raise ValueError("项目或画幅不符")
+        files += [state, f"{ratio}-adopted.png"]
+        models = ["h3", "wan"] if ratio == 2 else ["wan", None]
+        for shot, model in zip(project["shots"], models, strict=True):
+            board, cut = shot["job"]["id"], shot["cut"]
+            request = load_job(root, board, "board")["request"]
+            if (request["ratio"] != ratio or request["reference"] != project["character"]["id"]
+                    or request["style"] != ("anime" if ratio == 2 else "film") or board in boards
+                    or cut["motionSource"] != board or cut.get("job")):
+                raise ValueError("首帧、角色或动作来源不符")
+            boards[board] = cut["motion"].strip()
+            selected = cut.get("selected")
+            if model is None and not selected:
+                continue
+            req = load_job(root, selected, "video")["request"]
+            if (req["board"], req["motion"], req["model"]) != (board, cut["motion"].strip(), model):
+                raise ValueError("采用版本、首帧或动作不符")
+    for path in root.glob("*/job.json"):
+        uid = path.parent.name
+        kind = read(evidence(root, uid+"/job.json"))["kind"]
+        job = load_job(root, uid, kind)
+        if kind == "motion" and boards.get(job["request"]["board"]) != job["description"].strip():
+            raise ValueError("项目与原动作草稿不符")
+        files += [uid+"/job.json", output_file(kind, uid)]
+        if (path.parent/"report.json").exists():
+            files.append(uid+"/report.json")
+    return {name: checksum(evidence(root, name)) for name in files}
+
+
+def resume(root):
+    previous = read(evidence(root, "acceptance.json"))
+    if previous.get("status") not in ("running", "failed"):
+        raise ValueError("成功批次只读")
+    files = adopted_files(root)
+    manifest = root/"adopted-files.json"
+    if not manifest.exists():
+        # Old releases only recorded digests at final export. Recheck the original media first.
+        if len(verified_jobs(root)) != (14 if (root/"1.json").exists() else 8):
+            raise ValueError("未采用或不完整的旧任务，拒绝重复生成")
+        save(manifest, files)
+    elif files != read(evidence(root, manifest.name)):
+        raise ValueError("项目、任务或素材校验失败，保留原批次")
+    save(root/f"interrupted-{uuid4().hex}.json", previous)
 
 
 def wait_for(page, ready, timeout):
@@ -42,6 +98,7 @@ def generate(page, root, ratio):
         page.screenshot(path=root/f"{ratio}-{name}.png", full_page=True)
         if name == "adopted":
             save(root/f"{ratio}.json", page.context.storage_state())
+            save(root/"adopted-files.json", adopted_files(root))
 
     square = ratio == 2
     script = ("女孩林溪在海边举起一枚蓝色玻璃珠。她转过头，海风吹起白色围巾。" if square else
@@ -190,16 +247,7 @@ def main():
     with (root/"acceptance.lock").open("a+b") as lock:
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         if args.resume:
-            if (root/"acceptance.json").exists() and read(root/"acceptance.json").get("status") == "pass":
-                parser.error("completed runs are read-only")
-            for path in root.glob("*/job.json"):
-                job = read(path)
-                if job["status"] != "success":
-                    parser.error("cannot resume an unfinished queue")
-                if job["kind"] == "character":
-                    ratio = 2 if job["request"]["style"] == "anime" else 1
-                    if not all((root/name).is_file() for name in (f"{ratio}.json", f"{ratio}-adopted.png")):
-                        parser.error("missing adopted cut, refusing to repeat inference")
+            resume(root)
         report = {"status":"running"}
         save(root/"acceptance.json", report)
         proc = None

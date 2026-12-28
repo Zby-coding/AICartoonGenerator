@@ -52,7 +52,7 @@ def check_take(directory, job, report, *, allow_draft=False):
                 peak_allocated_mib=peak["peak_allocated_mib"])
 
 
-def verify(root, results):
+def verified_jobs(root):
     jobs = {}
     for path in sorted(root.glob("*/job.json")):
         directory = path.parent
@@ -81,7 +81,13 @@ def verify(root, results):
             if kind == "board":
                 item.update(reference=req["reference"], ratio=req["ratio"])
         jobs[key] = dict(item, sha256=checksum(file))
+        if job.get("sha256", jobs[key]["sha256"]) != jobs[key]["sha256"]:
+            raise ValueError(f"{key} 素材校验失败")
+    return jobs
 
+
+def verify(root, results):
+    jobs = verified_jobs(root)
     assert len(jobs) == 14, "expected two characters, four boards, four drafts and four clips"
     assert [r["ratio"] for r in results] == [2, 1]
     for result in results:
