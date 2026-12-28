@@ -1,12 +1,15 @@
-import {useEffect,useRef,useState} from 'react'
-import {atTime,duration,time,type Project} from './project'
-import {adopted,clipUrl,sourceTime} from './motion'
+import {useEffect,useMemo,useRef,useState} from 'react'
+import {atTime,duration,num,time,type Project} from './project'
+import {adopted,clipUrl,loopPoints,sourceTime} from './motion'
 import {ShotFrame,Icon} from './ui'
 
-export function Player({project,start=0,autoplay=false,pause=false}: {project:Project; start?:number; autoplay?:boolean;pause?:boolean}){
+export function Player({project,start=0,autoplay=false,pause=false,loops}: {
+  project:Project; start?:number; autoplay?:boolean;pause?:boolean;loops?:'current'|'all'
+}){
   const [position,setPosition]=useState(()=>duration(project,start))
   const [playing,setPlaying]=useState(autoplay)
-  const [anchor,setAnchor]=useState({time:position})
+  const [anchor,setAnchor]=useState<{time:number;end?:number}>({time:position})
+  const points=useMemo(()=>loops?loopPoints(project).filter(point=>loops==='all'||point.index===start):[],[project,start,loops])
   const total=duration(project)
   const shot=atTime(project,position)
   const video=adopted(shot)
@@ -16,22 +19,23 @@ export function Player({project,start=0,autoplay=false,pause=false}: {project:Pr
   useEffect(()=>{
     if(!playing)return
     const stamp=performance.now()-anchor.time*1000
+    const until=Math.min(total,anchor.end??total)
     let timer=requestAnimationFrame(tick)
     function tick(){
-      const now=Math.min(total,(performance.now()-stamp)/1000)
+      const now=Math.min(until,(performance.now()-stamp)/1000)
       setPosition(now)
-      if(now<total)timer=requestAnimationFrame(tick)
+      if(now<until)timer=requestAnimationFrame(tick)
       else setPlaying(false)
     }
     return ()=>cancelAnimationFrame(timer)
   },[playing,total,anchor])
 
-  function seek(t:number){
+  function seek(t:number,end?:number){
     setPosition(t)
-    setAnchor({time:t})
+    setAnchor({time:t,end})
   }
-  function play(t:number){
-    seek(t>=total?0:t)
+  function play(t:number,end?:number){
+    seek(t>=total?0:t,end)
     setPlaying(true)
   }
   return <div className="player" id="viewer">
@@ -46,10 +50,21 @@ export function Player({project,start=0,autoplay=false,pause=false}: {project:Pr
         <Icon name={playing?'pause':'play'}/>
       </button>
       <span className="time">{time(position)}</span>
-      <input type="range" min={0} max={total} step=".01" value={position} aria-label="样片进度" onChange={e=>seek(Number(e.target.value))}/>
+      <div className="seek-track">
+        <input type="range" min={0} max={total} step=".01" value={position} aria-label="样片进度" onChange={e=>seek(Number(e.target.value))}/>
+        {points.map(point=><i key={point.index} aria-hidden="true" style={{left:point.at/total*100+'%'}}/>)}
+      </div>
       <span>{time(total)}</span>
       <button aria-label="重新播放" className="replay" onClick={()=>play(0)}><Icon name="redo"/></button>
     </div>
+    {points.length>0&&<div className="loop-check">
+      <div><b>循环接点</b><span>原片从头播放，留意画面回跳</span></div>
+      {points.map(({index,at,end})=><button key={index} className="loop-replay"
+        aria-label={'预览第 '+num(index+1)+' 镜循环接点 '+time(at)}
+        onClick={()=>play(at-1,end)}>
+        <Icon name="circleplay"/>{loops==='all'&&num(index+1)+' 镜 · '}预览 {time(at)}
+      </button>)}
+    </div>}
   </div>
 }
 

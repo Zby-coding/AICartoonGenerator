@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {makeProject, LOCAL} from '../frontend/src/studio/project.ts'
-import {adopted, finishTask, hasCurrentTake, needsVideo, startTasks} from '../frontend/src/studio/motion.ts'
+import {adopted, cutList, finishTask, hasCurrentTake, loopPoints, needsVideo, shotName, sourceTime, startTasks} from '../frontend/src/studio/motion.ts'
 
 function ready(){
   const p=makeProject()
@@ -12,6 +12,33 @@ function ready(){
   })
   return p
 }
+
+test('loop previews use the adopted source and stop inside the shot without changing the cut',()=>{
+  const p=ready()
+  p.shots=[...Array(6)].map((_,i)=>({
+    ...p.shots[0],seconds:[3,5,6,6,5,5][i],
+    cut:{selected:'v'+i,takes:[{id:'v'+i,board:'board0'}],tail:i===2?'hold':'loop',offset:.5}
+  }))
+  const before=cutList(p)
+  assert.deepEqual(loopPoints(p),[{index:3,at:19,end:20-1/24}])
+  assert.equal(sourceTime(p.shots[3],4.75),4.75)
+  assert.equal(sourceTime(p.shots[3],5.25),.25)
+  assert.deepEqual(cutList(p),before)
+  p.shots[3].cut.selected=undefined
+  assert.deepEqual(loopPoints(p),[])
+  p.shots[3].cut.selected='v3'
+  p.shots[3].job={...p.shots[3].job,id:'changed'}
+  assert.deepEqual(loopPoints(p),[])
+  p.shots[0].seconds=10
+  p.shots[1].seconds=8
+  assert.deepEqual(loopPoints(p),[{index:0,at:5,end:6},{index:1,at:15,end:16}])
+})
+
+test('shot labels follow the timeline order while preserving a creative title',()=>{
+  assert.equal(shotName(0,'镜头 01'),'镜头 01')
+  assert.equal(shotName(2,'镜头 01'),'镜头 03')
+  assert.equal(shotName(9,'重新点亮'),'镜头 10 · 重新点亮')
+})
 
 test('draft selection is captured for the batch and render time never changes the edit',()=>{
   const p=ready()

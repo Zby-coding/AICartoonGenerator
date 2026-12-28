@@ -1,4 +1,4 @@
-import {LOCAL,type Project,type Shot} from './project.ts'
+import {LOCAL,num,type Project,type Shot} from './project.ts'
 
 export type Model='h3'|'wan'
 type Render={model:Model;profile?:'draft';elapsed?:number}
@@ -104,4 +104,22 @@ export function cancelTasks(p:Project,id?:string):Project{
 export function sourceTime(shot:Shot,localSeconds:number){
   const t=offset(shot)+localSeconds
   return shot.cut?.tail==='loop'&&shot.seconds>5?t%5:Math.min(t,5-1/24)
+}
+
+export function shotName(index:number,title:string){
+  const label='镜头 '+num(index+1)
+  return !title.trim()||/^镜头\s*\d+$/.test(title.trim())?label:label+' · '+title.trim()
+}
+
+export function loopPoints(p:Project){
+  const points:{index:number;at:number;end:number}[]=[]
+  let start=0
+  p.shots.forEach((shot,index)=>{
+    if(shot.seconds>5&&shot.cut?.tail==='loop'&&adopted(shot)){
+      // Stop on this shot's last frame when the next shot starts one second after the seam.
+      points.push({index,at:start+5,end:start+Math.min(6,shot.seconds-1/24)})
+    }
+    start+=shot.seconds
+  })
+  return points
 }

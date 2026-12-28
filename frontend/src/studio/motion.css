@@ -9,6 +9,8 @@
 .motion-stack{margin-top:18px;flex-direction:column;align-items:stretch}
 .motion-grid .shot-heading{gap:6px;flex-wrap:wrap}
 .shot-heading h3{margin-right:auto}
+.shot-heading h3 span,.shot-heading .batch-toggle{display:none}
+.pick-actions{display:contents}
 .shot-heading .link{font-size:13px}
 .motion-shots{margin:14px -8px 0;max-height:54vh;overflow-y:auto;scrollbar-width:thin}
 .motion-shots>div{display:flex;align-items:center;gap:4px;padding:8px 8px 8px 0;border-radius:10px}
@@ -61,6 +63,13 @@
 .motion-grid progress{width:100%;accent-color:var(--primary)}
 .motion-grid .job-error{overflow-wrap:anywhere;white-space:normal}
 .finalcut .actions,.finalcut .flex{flex-wrap:wrap}
+.seek-track{position:relative;flex:1;min-width:30px;display:flex;align-items:center}
+#viewer .seek-track input[type=range]{width:100%}
+.seek-track i{position:absolute;height:15px;width:3px;margin-left:-1px;border-radius:3px;background:#c4690d;box-shadow:0 0 0 1px white;pointer-events:none}
+.loop-check{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px;padding:10px 12px;border-radius:12px;background:#fff7e9;color:#713b05;font-size:13px}
+.loop-check>div{margin-right:auto;display:flex;flex-wrap:wrap;gap:4px 12px}
+.loop-replay{min-height:44px;gap:5px;border-radius:10px;color:inherit;background:white;border:1px solid #e9c893;padding:0 10px;font-variant-numeric:tabular-nums}
+.loop-replay:hover{border-color:currentColor}
 @media(max-width:1120px){
   .motion-grid{gap:12px;grid-template-columns:210px minmax(0,1fr) 266px}
   .motion-grid>.box{padding:15px}
@@ -80,6 +89,30 @@
 }
 @media(max-width:760px){
   .motion-grid,.compare-pair{grid-template-columns:minmax(0,1fr)}
+  .motion-grid{gap:10px}
+  .motion-grid>section,.motion-grid>aside:last-child{display:contents}
+  .motion-grid .shot-picker{padding:4px 12px 10px}
+  .shot-heading h3 span{display:inline;color:var(--primary);font-size:13px;font-variant-numeric:tabular-nums}
+  .shot-heading .batch-toggle{display:inline-flex}
+  .shot-picker:not(.expanded) :is(.pick-actions,.motion-shots label,#batch-actions){display:none}
+  .shot-picker .pick-actions{width:100%;justify-content:space-between;display:flex}
+  .motion-shots{margin:0;gap:6px}
+  .motion-shots>div{width:164px;padding:6px}
+  .expanded .motion-shots>div{width:190px}
+  .motion-shots button,.motion-shots label{min-height:44px}
+  .motion-shots label{width:44px}
+  .take-monitor,.render-tools,.motion-editor,.take-versions{padding:12px;min-width:0;background:white;border:1px solid var(--line);border-radius:15px}
+  .render-tools{display:flex;flex-direction:column}
+  .render-tools .motion-stack,.render-tools .profile-head,.take-versions .version-head{margin-top:0}
+  .render-tools :is(.model-select,.hint){order:1}
+  .render-tools .draft-note{margin:0 0 8px}
+  .take-versions{order:2}
+  .motion-editor{order:1}
+  .motion-work .motion-profile button,.motion-work .link,.version-list button,.version-list a,.render-tools button,.motion-work .workhead button{min-height:44px}
+  .motion-grid .motion-profile button{font-size:13px}
+  .playerbar button{min-width:44px;min-height:44px}
+  .playerbar .seek-track{min-height:44px}
+  #viewer .seek-track input[type=range]{height:44px}
   .six.stepbar button:not(:last-child):after{display:none}
   .six.stepbar button{font-size:11px;flex-direction:column}
   .motion-work .workhead{gap:12px}
@@ -90,7 +123,6 @@
 @media(max-width:560px){
   .stepbar.six button{flex:1;font-size:0;gap:0}
   .stepbar.six button[data-short]:after{display:block;content:attr(data-short);font-size:12px;line-height:18px;width:auto;height:auto;background:none;margin:3px 0 0}
-  .motion-profile button,.motion-work .link,.version-list button{min-height:40px}
 }
 @media(max-width:420px){
   .cut-options{gap:10px}

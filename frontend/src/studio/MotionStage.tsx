@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import {duration,films,num,Stage,storage,time,type Project,type Shot} from './project'
-import {adopted,choose,clipUrl,hasCurrentTake,needsVideo,offset,pending,removeVersion,startTasks,type Model,type Take,type Task} from './motion'
+import {adopted,choose,clipUrl,hasCurrentTake,needsVideo,offset,pending,removeVersion,shotName,startTasks,type Model,type Take,type Task} from './motion'
 import {Icon,ShotFrame} from './ui'
 import {done,running} from './queue'
 import {Player} from './Player'
@@ -63,6 +63,8 @@ function Compare({takes}:{takes:Take[]}){
 
 export function MotionStage({p,library,update,edit,cancel,notify}:Props){
   const [selection,setSelection]=useState<number[]>([])
+  const [batch,setBatch]=useState(false)
+  const strip=useRef<HTMLDivElement>(null)
   const [focus,setFocus]=useState<string>()
   const [compare,setCompare]=useState<string>()
   const [deleting,setDeleting]=useState(false)
@@ -91,7 +93,17 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
   const working=p.shots.find(item=>item.cut?.job?.status==='running')
   const count=p.shots.filter(adopted).length
   const reruns=p.shots.filter(hasCurrentTake).length
-  useEffect(()=>{setFocus(undefined);setCompare(undefined)},[p.index])
+  useEffect(()=>{
+    setFocus(undefined)
+    setCompare(undefined)
+    const list=strip.current
+    const item=list?.children[p.index]
+    if(!list||!item)return
+    const view=list.getBoundingClientRect()
+    const box=item.getBoundingClientRect()
+    if(box.left<view.left||box.right>view.right)list.scrollLeft+=box.left-view.left
+    if(box.top<view.top||box.bottom>view.bottom)list.scrollTop+=box.top-view.top
+  },[p.index,batch])
   function change(shot:Shot){
     update({shots:p.shots.map((old,i)=>i===p.index?shot:old)})
   }
@@ -104,7 +116,7 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
       if(kind==='video'&&targets.length>1&&!window.confirm(
         '使用 '+profile.label+'（'+profile.sizes[p.ratio]+'，'+profile.steps+' 步）逐一生成 '+targets.length+' 个片段？已采用的版本将保留。'))return
       update(next)
-      if(kind==='video')setSelection([])
+      if(kind==='video'){setSelection([]);setBatch(false)}
     }catch(error){notify((error as Error).message)}
   }
   async function discard(take:Take){
@@ -138,13 +150,17 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
       {working?.cut?.job?.kind==='video'&&' · '+renderName(working.cut.job)}　剩余 {inQueue} 项</span>
       <button className="link" onClick={()=>cancel()}>停止队列</button></div>}
     <div className="motion-grid">
-      <aside className="box">
-        <div className="line shot-heading"><h3>镜头列表</h3>
+      <aside className={'box shot-picker'+(batch?' expanded':'')}>
+        <div className="line shot-heading"><h3>镜头列表<span> {num(p.index+1)} / {num(p.shots.length)}</span></h3>
+          <button className="link batch-toggle" aria-expanded={batch} aria-controls="batch-actions"
+            onClick={()=>setBatch(!batch)}>{batch?'收起批量':selection.length?'已选 '+selection.length+' 镜':'批量选择'}</button>
+          <div className="pick-actions">
           <button className="link" disabled={!missing.length} title="只勾选动作就绪、当前分镜还没有视频的镜头"
             onClick={()=>setSelection(missing)}>选未生成</button>
           <button className="link" onClick={()=>setSelection(selection.length===ids.length?[]:ids)}>
             {selection.length===ids.length?'清空选择':'全选'}</button></div>
-        <div className="motion-shots">
+        </div>
+        <div className="motion-shots" ref={strip}>
           {p.shots.map((item,i)=><div key={i} className={i===p.index?'is-current':''}>
             <label><input type="checkbox" aria-label={'选择镜头 '+num(i+1)} disabled={item.job?.status!=='success'}
               checked={selection.includes(i)} onChange={e=>setSelection(e.target.checked?[...selection,i]:selection.filter(n=>n!==i))}/></label>
@@ -154,7 +170,7 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
             </button>
           </div>)}
         </div>
-        <div className="motion-stack">
+        <div className="motion-stack" id="batch-actions">
           <small className="batch-profile">批量档位 · {profile.label} · {profile.sizes[p.ratio]}</small>
           <button className="outline" disabled={!selection.length||!!waiting.length} onClick={()=>submit(selection,'video')}>生成选中镜头 ({selection.length})</button>
           {!!waiting.length&&<small className="muted">等待动作就绪 · 第 {waiting.map(i=>i+1).join('、')} 镜</small>}
@@ -164,10 +180,13 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
         </div>
       </aside>
       <section className="box">
+        <div className="take-monitor">
         <div className="line"><h3>{s.title}</h3><span className="motion-tag" aria-live="polite">{status(s)}</span></div>
         {other&&current?<Compare takes={[current,other]}/>:current?
           <video className="take-preview" key={current.id} controls muted playsInline src={clipUrl(current.id)}/>:
           <div className={'still ratio'+p.ratio}><ShotFrame p={p} shot={s}/><span className="floater">分镜首帧</span></div>}
+        </div>
+        <div className="take-versions">
         <div className="line version-head">
           <h3>视频版本 · {list.length}</h3>
           <button className="link" disabled={!chosen||deleting} onClick={()=>change(choose(s))}>改用静帧</button>
@@ -189,8 +208,10 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
             </div>)}</div>}
         {current&&<details className="take-info"><summary>查看 V{current.version} 的生成参数</summary>
           <p>{current.motion}</p><small>{models[current.model]} · {profiles[current.profile??current.model].steps} 步 · 5 秒 · 24 fps · 种子 {current.seed}</small></details>}
+        </div>
       </section>
       <aside className="box">
+        <div className="motion-editor">
         <div className="line"><h3>动作设计</h3><button className="link" disabled={!ready||busy}
           onClick={()=>{if(!s.cut?.motion||confirm('用 AI 重新设计本镜动作，替换当前草稿？'))submit([p.index],'motion',true)}}>
           <Icon name="wand"/>AI 设计</button></div>
@@ -199,6 +220,8 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
           <textarea value={s.cut?.motion??''} rows={4} maxLength={1200}
             disabled={!ready||busy} placeholder={busy?'正在设计本镜动作…':'描述人物动作、物体运动和镜头变化'}
             onChange={e=>change({...s,cut:{...s.cut,motion:e.target.value,motionSource:undefined}})}/></label>
+        </div>
+        <div className="render-tools">
         <div className="line profile-head"><h3>生成档位</h3><small>{profile.sizes[p.ratio]} · {profile.steps} 步</small></div>
         <div className="motion-profile" role="group" aria-label="生成质量">
           {(['draft','wan','h3'] as const).map(m=><button key={m} aria-pressed={mode===m}
@@ -221,7 +244,9 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
             aria-describedby="render-target" onClick={()=>submit([p.index],'video')}>
             <Icon name="film"/>{action}<span id="render-target">第 {num(p.index+1)} 镜 · {profile.label}</span></button>
           {!ready&&<p className="hint">请先返回分镜编辑，生成本镜首帧。</p>}
+          {ready&&!s.cut?.motion?.trim()&&<p className="hint">请先在动作设计中填写动作与运镜。</p>}
         </div>}
+        </div>
       </aside>
     </div>
   </section>
@@ -241,12 +266,12 @@ export function CutStage({p,update}:Pick<Props,'p'|'update'>){
   }
   return <section className="box stage cut-stage">
     <div className="line"><h2>时间线精剪</h2><b>{time(duration(p))}</b></div>
-    <Player key={p.index+'-'+s.seconds+'-'+duration(p,p.index)} project={p} start={p.index}/>
+    <Player key={[p.index,s.seconds,duration(p,p.index),video?.id,s.cut?.tail].join('-')} project={p} start={p.index} loops="current"/>
     <div className="clips">{p.shots.map((item,i)=><button key={i} style={{flex:item.seconds}}
       aria-label={'编辑镜头 '+num(i+1)} onClick={()=>update({index:i})} className={i===p.index?'current':''}>
       <ShotFrame p={p} shot={item}/><small>{num(i+1)} · {adopted(item)?'动态':'静帧'} {item.seconds}s</small>
     </button>)}</div>
-    <div className="line"><h3>镜头 {num(p.index+1)} · {s.title}</h3>
+    <div className="line"><h3>{shotName(p.index,s.title)}</h3>
       <div className="motion-buttons">
         <button className="link" disabled={p.index===0||running(p)} onClick={()=>move(-1)}>前移</button>
         <button className="link" disabled={p.index===p.shots.length-1||running(p)} onClick={()=>move(1)}>后移</button>
