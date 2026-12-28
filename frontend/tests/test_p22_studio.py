@@ -9,12 +9,82 @@ import unittest
 
 from local_ui import host
 from video_ui import Renderer
-from p22_studio import run
+from p22_studio import interrupted_video, run
 from p22_media import audit
 from manai.pipeline import read, save
 
 
 class StudioTests(unittest.TestCase):
+    def test_resume_preserves_received_ids_and_follows_one_interrupted_retry(self):
+        request = dict(kind="video", board="a"*32, motion="缓缓抬头", model="wan")
+        uid = "b"*32
+        original = dict(request, id=uid, status="submitting", seconds=5)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            retries = {}
+            def restore():
+                return interrupted_video(root, original, request, retries, set())
+            self.assertEqual(restore(), original)
+            (root/uid).mkdir()
+            job = dict(id=uid, request=dict(request, id=uid), kind="video", status="queued")
+            save(root/uid/"job.json", job)
+            self.assertEqual(restore(), dict(original, status="queued"))
+            self.assertFalse(retries)
+            save(root/uid/"job.json", dict(job, status="running"))
+            replacement = restore()
+            self.assertNotEqual(replacement["id"], uid)
+            self.assertEqual(restore(), replacement)
+            self.assertEqual(retries, {uid:replacement["id"]})
+            save(root/uid/"job.json", dict(job, request=dict(job["request"], motion="错误动作")))
+            with self.assertRaises(ValueError):
+                restore()
+
+    def test_interrupted_episode_reuses_completed_shots_and_only_retries_failed_one(self):
+        config = dict(story="清晨。", character="旅人", ratio="16:9", style="film",
+                      model="wan", select=[1, 2], shots=[dict(prompt="渡口"), dict(prompt="山脚")])
+        videos = []
+
+        class Interrupt(Renderer):
+            async def generate(self, job, progress):
+                if job["kind"] == "video":
+                    videos.append(job["request"])
+                    if len(videos) == 2:
+                        raise RuntimeError("模拟第二个任务中断")
+                return await super().generate(job, progress)
+
+        def service(root):
+            return host(root, renderer=Interrupt(root))
+
+        with TemporaryDirectory() as tmp:
+            runs = Path(tmp)
+            root = run(runs, config, service=service, prepare=True)
+            with self.assertRaises(RuntimeError):
+                run(runs, config, service=service, produce=root.name)
+            failed = read(root/"acceptance.json")
+            self.assertEqual(len(videos), 2)
+            self.assertFalse((root/"completed-1.json").exists())
+            first = root/videos[0]["id"]/"result.mp4"
+            saved = first.read_bytes()
+            first.write_bytes(saved[:80])
+            with self.assertRaisesRegex(ValueError, "原片"):
+                run(runs, config, service=service, produce=root.name)
+            self.assertEqual(read(root/"acceptance.json"), failed)
+            self.assertEqual(len(videos), 2)
+            first.write_bytes(saved)
+            run(runs, config, service=service, produce=root.name)
+            result = read(root/"acceptance.json")
+            self.assertEqual(result["status"], "complete")
+            self.assertEqual(len(videos), 3)
+            self.assertNotEqual(videos[2]["id"], videos[1]["id"])
+            self.assertEqual(videos[2], dict(videos[1], id=videos[2]["id"]))
+            self.assertEqual({s["takes"][0] for s in result["shots"].values()}, {videos[i]["id"] for i in (0,2)})
+            self.assertEqual(first.read_bytes(), saved)
+            self.assertEqual(read(root/result["recoveries"][0]["file"]), failed)
+            self.assertEqual(result["submissions"], failed["submissions"])
+            self.assertFalse(result["duplicates"])
+            self.assertEqual(sorted(i["status"] for key, items in result["attempts"].items()
+                                    if key.endswith(".video") for i in items), ["failed", "success", "success"])
+
     def test_dead_inference_service_ends_wait_and_records_exit(self):
         @contextmanager
         def crashed(root):

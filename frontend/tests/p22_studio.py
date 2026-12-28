@@ -1,6 +1,8 @@
 """Parameterised P2.2 production studio driver. Never grants formal acceptance."""
 import argparse
 from collections import defaultdict
+from copy import deepcopy
+import json
 import os
 from pathlib import Path
 import sys
@@ -202,12 +204,21 @@ def submit(page, root, report, numbers, model, mode, wait):
     report["submissions"].append(dict(mode=mode, model=model, shots=numbers))
     with page.expect_request("**/api/videos"):
         button(page, label).click()
-    save(root/"acceptance.json", report)
     save(root/f"submitted-{len(report['submissions'])}.json", page.context.storage_state())
+    save(root/"acceptance.json", report)
+    finish_group(page, root, report, wait)
+
+
+def finish_group(page, root, report, wait):
+    group = report["submissions"][-1]
+    numbers, model = group["shots"], group["model"]
     wait(lambda: page.locator(".motion-queue").count() == 0, 10800*len(numbers))
+    resolved = {}
     for n in numbers:
-        select_shot(page, config, n)
-        shot = shots[str(n)]
+        select_shot(page, report["config"], n)
+        shot = report["shots"][str(n)]
+        if page.get_by_role("alert").count():
+            raise RuntimeError(page.get_by_role("alert").all_inner_texts())
         links = page.locator(".version-list a")
         expect(links).to_have_count(len(shot["takes"])+1)
         uid = links.first.get_attribute("href").split("/")[-2]
@@ -215,8 +226,10 @@ def submit(page, root, report, numbers, model, mode, wait):
         expected = dict(kind="video", id=uid, board=shot["board"], motion=shot["motion"], model=model)
         if job["status"] != "success" or job["request"] != expected:
             raise ValueError(f"{n} 视频任务与编辑后的动作、模型或首帧不符")
-        shot["takes"].append(uid)
-        report["versions"][str(n)] = [1]
+        resolved[str(n)] = uid
+    for key, uid in resolved.items():
+        report["shots"][key]["takes"].append(uid)
+        report["versions"][key] = [1]
     save(root/f"completed-{len(report['submissions'])}.json", page.context.storage_state())
     save(root/"acceptance.json", report)
 
@@ -243,6 +256,8 @@ def video_groups(config):
 def generate(page, root, report, wait):
     config = report["config"]
     groups, comparisons = video_groups(config)
+    if report["submissions"] and not (root/f"completed-{len(report['submissions'])}.json").exists():
+        finish_group(page, root, report, wait)
     for group in groups[len(report["submissions"]):]:
         submit(page, root, report, group["shots"], group["model"], group["mode"], wait)
     for numbers in comparisons.values():
@@ -331,13 +346,16 @@ def collect(root, report):
         number = boards.get(job["id"] if kind == "board" else req.get("board"))
         key = f"{number}.{kind}" if number else kind
         attempts = report["attempts"].setdefault(key, [])
-        if attempts and (kind == "character" or number) and (
+        retry = job["id"] in report.get("retries", {}).values()
+        if not retry and attempts and (kind == "character" or number) and (
                 kind != "video" or any(r["request"]["model"] == req["model"] for r in attempts)):
             report["duplicates"].append(job["id"])
         item = dict(id=job["id"], request=req, status=job["status"], file=output_file(kind, job["id"]))
         if job.get("sha256"):
             item["sha256"] = job["sha256"]
-        if kind == "video" and attempts and req["model"] != attempts[0]["request"]["model"]:
+        if retry:
+            item["reason"] = "retry"
+        elif kind == "video" and attempts and req["model"] != attempts[0]["request"]["model"]:
             item["reason"] = "comparison"
         attempts.append(item)
 
@@ -398,23 +416,65 @@ def reopen(root, config, *, prepared="acceptance.json", videos=()):
     return report, state
 
 
+def interrupted_video(root, task, expected, retries, ids):
+    if (any(task.get(k) != v for k, v in expected.items()) or "profile" in task
+            or task.get("seconds") != 5):
+        raise ValueError("提交快照与模型、首帧或动作不符")
+    uid = identifier(task["id"])
+    status = task["status"]
+    while (root/uid).exists():
+        job = read(evidence(root, uid+"/job.json"))
+        if (uid in ids or job["id"] != uid or job["kind"] != "video"
+                or job["request"] != dict(expected, id=uid)):
+            raise ValueError("中断视频任务与原片请求不符")
+        ids.add(uid)
+        if job["status"] == "success":
+            path = evidence(root, uid+"/result.mp4")
+            if checksum(path) != job["sha256"]:
+                raise ValueError("已完成原片校验失败")
+            inspect_source(path)
+        if job["status"] in ("success", "queued"):
+            if uid in retries:
+                raise ValueError("已成功或排队中的任务不能重试")
+            return dict(expected, seconds=5, id=uid, status="queued")
+        if job["status"] not in ("running", "failed", "cancelled", "cancelling"):
+            raise ValueError("中断任务状态异常")
+        uid = identifier(retries.setdefault(uid, uuid4().hex))
+        status = "submitting"
+    if status != "submitting":
+        raise ValueError("已接收的视频任务缺失")
+    return dict(expected, seconds=5, id=uid, status=status)
+
+
 def resume_group(root, config, previous):
-    """Only resume at a fully persisted group boundary. Never replay a partial POST."""
-    completed = previous["submissions"]
+    submitted = previous["submissions"]
     groups, _ = video_groups(config)
     if (previous["status"] not in ("failed", "running") or previous["config"] != config
-            or previous["batch"] != root.name or previous["duplicates"] or not completed
-            or completed != groups[:len(completed)]):
+            or previous["batch"] != root.name or previous["duplicates"] or not submitted
+            or submitted != groups[:len(submitted)]):
         raise ValueError("只允许恢复同一工作台的未完成批次")
-    state = read(evidence(root, f"completed-{len(completed)}.json"))
+    pending = not (root/f"completed-{len(submitted)}.json").exists()
+    snapshot = "submitted" if pending else "completed"
+    state = read(evidence(root, f"{snapshot}-{len(submitted)}.json"))
     project = studio_project(state)
     models = defaultdict(list)
-    for group in completed:
+    for group in (submitted[:-1] if pending else submitted):
         for number in group["shots"]:
             models[number].append(group["model"])
     ids = set()
+    shots = deepcopy(previous["shots"])
+    retries = previous.get("retries", {}).copy()
+    in_flight = {}
     for n, shot in zip(config["select"], project["shots"], strict=True):
-        item = previous["shots"][str(n)]
+        item = shots[str(n)]
+        if pending and n in submitted[-1]["shots"]:
+            if "job" not in shot["cut"]:
+                raise ValueError(f"{n} 提交快照没有视频任务")
+            task = shot["cut"].pop("job")
+            expected = dict(kind="video", model=submitted[-1]["model"], board=item["board"], motion=item["motion"])
+            in_flight[n] = interrupted_video(root, task, expected, retries, ids)
+            if item["takes"] and item["takes"][-1] == in_flight[n]["id"]:
+                item["takes"].pop()
         takes = shot["cut"].get("takes", [])
         if ([t["model"] for t in takes] != models[n] or [t["id"] for t in takes] != item["takes"]
                 or shot["cut"].get("selected") != (item["takes"][0] if takes else None)):
@@ -433,6 +493,14 @@ def resume_group(root, config, previous):
                 raise ValueError(f"{n} 原片校验失败")
             inspect_source(path)
             ids.add(uid)
+    for old, new in reversed(list(retries.items())):
+        if old in ids and read(evidence(root, old+"/job.json"))["status"] in ("running","failed","cancelled","cancelling"):
+            continue
+        job = read(evidence(root, identifier(old)+"/job.json"))
+        if (new not in ids or job["status"] not in ("failed","cancelled") or job["id"] != old
+                or dict(job["request"], id=new) != read(evidence(root, new+"/job.json"))["request"]):
+            raise ValueError("视频重试记录与原任务不符")
+        ids.add(old)
     report, design = reopen(root, config, prepared="prepared.json", videos=ids)
     initial = studio_project(design)
     if any(project[k] != initial[k] for k in ("engine","type","ratio","idea","role","look","title","character","step")):
@@ -445,9 +513,15 @@ def resume_group(root, config, previous):
             raise ValueError(f"{n} 原片与原设计不符")
         if models[n]:
             report["versions"][key] = [1]
+        if n in in_flight:
+            shot["cut"]["job"] = in_flight[n]
+    if pending:
+        origin, = state["origins"]
+        entry, = [e for e in origin["localStorage"] if e["name"] == "manai.design.v1"]
+        entry["value"] = json.dumps(dict(current=0, list=[project]))
     history = f"interrupted-{uuid4().hex}.json"
     save(root/history, previous)
-    report.update(submissions=completed, shots=previous["shots"], crashes=previous["crashes"],
+    report.update(submissions=submitted, shots=shots, retries=retries, crashes=previous["crashes"],
                   recoveries=[*previous.get("recoveries", []), dict(file=history, errors=previous["errors"])])
     return report, state
 
