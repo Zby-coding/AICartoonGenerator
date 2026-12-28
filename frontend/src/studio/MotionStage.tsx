@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
-import {duration,films,num,Stage,time,type Project,type Shot} from './project'
+import {duration,films,num,Stage,storage,time,type Project,type Shot} from './project'
 import {adopted,choose,clipUrl,hasCurrentTake,needsVideo,offset,pending,removeVersion,startTasks,type Model,type Take,type Task} from './motion'
 import {Icon,ShotFrame} from './ui'
 import {done,running} from './queue'
@@ -109,6 +109,10 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
   }
   async function discard(take:Take){
     if(deleting||inUse.has(take.id)||!confirm('永久删除本机视频 V'+take.version+'？此操作无法撤销。'))return
+    try{
+      const latest=JSON.parse(localStorage.getItem(storage)??'null')
+      if(JSON.stringify(latest?.list)!==JSON.stringify(library))return notify('项目库已变更，请刷新后再删除')
+    }catch{return notify('无法核对本机项目库，已取消删除')}
     setDeleting(true)
     try{
       const result=await fetch('/api/videos/'+take.id+'/delete',{method:'POST',

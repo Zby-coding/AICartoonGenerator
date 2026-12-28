@@ -49,7 +49,7 @@ def run():
         root=Path(tmp)
         renderer=Renderer(root)
         browser=pw.chromium.launch(channel="chrome",args=["--mute-audio","--disable-background-networking"])
-        page=browser.new_page(viewport={"width":1440,"height":960})
+        page=browser.new_context(viewport={"width":1440,"height":960}).new_page()
         page.set_default_timeout(10000)
         errors=[]
         page.on("pageerror",lambda exc:errors.append(str(exc)))
@@ -107,7 +107,9 @@ def run():
             expect(page.locator(".motion-shots button").first).to_be_visible()
             layout("motion")
             expect(button(page,"删除").last).to_be_disabled()
-            original = page.evaluate("""() => {
+            peer = page.context.new_page()
+            peer.goto(url)
+            original = peer.evaluate("""() => {
                 const key = 'manai.design.v1', saved = localStorage.getItem(key)
                 const library = JSON.parse(saved), copy = structuredClone(library.list[library.current])
                 const cut = copy.shots[copy.index].cut
@@ -117,6 +119,13 @@ def run():
                 localStorage.setItem(key, JSON.stringify(library))
                 return saved
             }""")
+            peer.close()
+            requests = []
+            page.on("request", lambda req: requests.append(req.url) if req.url.endswith("/delete") else None)
+            click("快速")
+            button(page,"删除").first.click()
+            expect(page.get_by_text("项目库已变更，请刷新后再删除")).to_be_visible(timeout=3000)
+            assert not requests
             page.reload()
             expect(button(page,"删除").first).to_be_disabled()
             page.evaluate("""() => {

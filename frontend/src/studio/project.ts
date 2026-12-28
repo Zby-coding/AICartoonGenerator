@@ -1,4 +1,5 @@
 import type {Cut,Model} from './motion.ts'
+export const storage='manai.design.v1'
 // Persisted screen numbers 0–4 are shared with pre-P2 projects.
 export const Stage={script:0,role:1,board:2,queue:3,preview:4,motion:5,edit:6} as const
 export type Step=typeof Stage[keyof typeof Stage]

@@ -6,7 +6,7 @@ import {Studio,type Overlay} from './Studio'
 import {finishDue,nextChange,running,schedule} from './queue'
 import {cancelImages,imageUrl,startImages,switchMode} from './images'
 import {hasLocalService,LocalTasks} from './LocalTasks'
-import {LOCAL,DEMO_LOCAL,type Engine} from './project'
+import {LOCAL,DEMO_LOCAL,storage,type Engine} from './project'
 import {adopted,cancelTasks} from './motion'
 import {Player} from './Player'
 import {BrandDefs,Frame,Icon,Logo} from './ui'
@@ -15,7 +15,6 @@ import './studio.css'
 
 const tabs=[['home','首页'],['tools','创作工具'],['examples','样片展示'],['workflow','创作流程'],['plans','年度授权']]
 const title={home:'短剧与漫剧创作平台',plans:'年度授权',studio:'创作工作台'}
-const storage='manai.design.v1'
 const currentRoute=()=>location.hash.slice(1)||'home'
 
 function openLibrary():Library{
@@ -53,6 +52,7 @@ function App(){
   const [db,setDb]=useState(()=>finishDue(openLibrary(),Date.now()))
   const p=db.list[db.current]
   const [saved,setSaved]=useState(true)
+  const lastSaved=useRef<string>()
   const [options,setOptions]=useState(defaults)
   const [demo,setDemo]=useState<Demo>({type:0,shot:2,guide:2})
   const [idea,setIdea]=useState('')
@@ -69,7 +69,16 @@ function App(){
   },[message])
   useEffect(()=>{
     if(!db.list.length)return
-    try{localStorage.setItem(storage,JSON.stringify(db));setSaved(true)}
+    try{
+      if(lastSaved.current!==undefined&&localStorage.getItem(storage)!==lastSaved.current){
+        setSaved(false)
+        return
+      }
+      const data=JSON.stringify(db)
+      localStorage.setItem(storage,data)
+      lastSaved.current=data
+      setSaved(true)
+    }
     catch{setSaved(false)}
   },[db])
 
