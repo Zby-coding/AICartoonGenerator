@@ -19,13 +19,17 @@ const title={home:'短剧与漫剧创作平台',plans:'年度授权',studio:'创
 const currentRoute=()=>location.hash.slice(1)||'home'
 
 function openLibrary(){
+  let raw:string|null=null
   try{
-    const raw=localStorage.getItem(storage)
+    raw=localStorage.getItem(storage)
     const data:Library=JSON.parse(raw??'null')
-    if(Array.isArray(data?.list) && data.list[data.current] &&
-      data.list.every((p:Project)=>Array.isArray(p?.shots) && typeof p.title==='string')) return {db:data,raw}
+    if(Array.isArray(data?.list) && Number.isInteger(data.current) &&
+      data.current>=-1 && data.current<data.list.length &&
+      (data.current===-1 || data.list.every((p:Project)=>Array.isArray(p?.shots) && typeof p.title==='string')))
+      return {db:data,raw,blocked:false}
   }catch{ /* Storage may be disabled by the browser. */ }
-  return {db:currentRoute()==='studio'?{list:[makeProject()],current:0}:{list:[],current:-1},raw:null}
+  return {db:currentRoute()==='studio'?{list:[makeProject()],current:0}:{list:[],current:-1},
+    raw:null,blocked:raw!==null}
 }
 
 function Modal({overlay,close}:{overlay:Overlay;close:()=>void}){
@@ -56,6 +60,7 @@ function App(){
   const p=db.list[db.current]
   const [saved,setSaved]=useState(true)
   const lastSaved=useRef(initial.raw)
+  const blocked=useRef(initial.blocked)
   const latest=useRef(db)
   latest.current=db
   const [options,setOptions]=useState(defaults)
@@ -74,6 +79,7 @@ function App(){
   },[message])
   useEffect(()=>{
     if(!db.list.length)return
+    if(blocked.current){setSaved(false);return}
     try{
       if(localStorage.getItem(storage)!==lastSaved.current){
         setSaved(false)
@@ -187,6 +193,7 @@ function App(){
     else openProject(makeProject(idea,options))
   }
   function checkLibrary(){
+    if(blocked.current)throw Error('浏览器里有旧记录无法读取。请先保留原浏览器数据，再恢复备份')
     if(latest.current!==db||localStorage.getItem(storage)!==lastSaved.current){
       throw Error('项目库已变更或无法读取，请先备份当前编辑，再刷新重试')
     }
@@ -205,7 +212,7 @@ function App(){
   function projects(){
     setMenu(false)
     show({title:'我的项目',body:<>
-      {hasLocalService?<LibraryBackup db={db} check={checkLibrary} append={appendLibrary}/>:
+      {hasLocalService?<LibraryBackup db={db} blocked={blocked.current} check={checkLibrary} append={appendLibrary}/>:
         <p className="copy">项目保存在当前浏览器中。项目库备份与恢复需从本机 AI 工作台打开。</p>}
       <div className="projects">{db.list.length?db.list.map((item,index)=>
         <button key={index} onClick={()=>selectProject(index)}>

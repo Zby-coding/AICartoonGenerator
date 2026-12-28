@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react'
 import {duration,films,num,Stage,storage,time,type Project,type Shot} from './project'
-import {adopted,choose,clipUrl,hasCurrentTake,needsVideo,offset,pending,removeVersion,shotName,startTasks,type Model,type Take,type Task} from './motion'
+import {adopted,choose,clipUrl,hasCurrentTake,matchingTakes,needsVideo,offset,pending,removeVersion,shotName,startTasks,type Model,type Take,type Task} from './motion'
 import {Icon,ShotFrame} from './ui'
 import {done,running} from './queue'
 import {Player} from './Player'
@@ -65,6 +65,9 @@ function Compare({takes,action,close}:{takes:Take[];action:(t:Take)=>ReactNode;c
 export function MotionStage({p,library,update,edit,cancel,notify}:Props){
   const [selection,setSelection]=useState<number[]>([])
   const [batch,setBatch]=useState(false)
+  const [checking,setChecking]=useState(false)
+  const latest=useRef(p)
+  latest.current=p
   const strip=useRef<HTMLDivElement>(null)
   const monitor=useRef<HTMLDivElement>(null)
   const [focus,setFocus]=useState<string>()
@@ -90,6 +93,8 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
   const model=p.model??'h3'
   const mode=model==='wan'&&p.profile==='draft'?'draft':model
   const profile=profiles[mode]
+  const matches=matchingTakes(p,s)
+  const match=matches.find(t=>t===chosen)??matches.at(-1)
   const ids=p.shots.flatMap((item,i)=>item.job?.status==='success'?[i]:[])
   const missing=ids.filter(i=>needsVideo(p.shots[i]))
   const waiting=selection.filter(i=>pending(p.shots[i].cut?.job)||!p.shots[i].cut?.motion?.trim())
@@ -122,6 +127,27 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
     return <button className="link" disabled={deleting}
       onClick={()=>{change(choose(s,t.id));setFocus(t.id);setCompare(undefined)}}>采用 V{t.version}</button>
   }
+  async function selectMissing(){
+    setChecking(true)
+    try{
+      const ready=ids.filter(i=>p.shots[i].cut?.motion?.trim()&&!pending(p.shots[i].cut?.job))
+      const candidates=ready.map(i=>matchingTakes(p,p.shots[i]))
+      const takes=candidates.flat(), verified=new Set<string>()
+      for(let start=0;start<takes.length;start+=40){
+        const result=await fetch('/api/videos/available',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({takes:takes.slice(start,start+40)})})
+        if(!result.ok)throw Error((await result.json()).error)
+        for(const id of (await result.json()).available)verified.add(id)
+      }
+      if(latest.current!==p)return notify('分镜或档位已变更，请重新核对')
+      const missing=ready.filter((_,i)=>!candidates[i].some(t=>verified.has(t.id)))
+      const lost=candidates.filter(group=>group.length&&!group.some(t=>verified.has(t.id))).length
+      setSelection(missing)
+      notify(`${profile.label} · 跳过 ${ready.length-missing.length} 镜，选中 ${missing.length} 镜`+
+        (lost?`，其中 ${lost} 镜的旧素材未通过核验`:''))
+    }catch{notify('未能核对本机素材，原选择已保留')}
+    finally{setChecking(false)}
+  }
   function submit(indices:number[],kind:Task['kind'],replace=false){
     const targets=indices
     if(!targets.length)return notify('所选镜头尚未就绪或正在排队')
@@ -135,6 +161,14 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
         setSelection(selection.filter(i=>!targets.includes(i)))
         setBatch(false)
       }
+    }catch(error){notify((error as Error).message)}
+  }
+  async function prioritize(id:string){
+    try{
+      const response=await fetch('/api/videos/'+id+'/prioritize',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:'{}'})
+      if(!response.ok)throw Error((await response.json()).error)
+      notify(`第 ${num(p.index+1)} 镜已移至队首，当前任务继续执行`)
     }catch(error){notify((error as Error).message)}
   }
   async function discard(take:Take){
@@ -190,7 +224,10 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
         </div>
         <div className="motion-stack" id="batch-actions">
           <small className="batch-profile">批量档位 · {profile.label} · {profile.sizes[p.ratio]}</small>
-          <button className="outline" disabled={!selection.length||!!waiting.length} onClick={()=>submit(selection,'video')}>生成选中镜头 ({selection.length})</button>
+          <button className="link" disabled={checking||!!inQueue||!ids.length}
+            title="核对首帧、动作、档位和本机文件，仅勾选缺少匹配版本的镜头" onClick={()=>void selectMissing()}>
+            {checking?'核对素材中…':'按当前档选缺片'}</button>
+          <button className="outline" disabled={checking||!selection.length||!!waiting.length} onClick={()=>submit(selection,'video')}>生成选中镜头 ({selection.length})</button>
           {!!waiting.length&&<small className="muted">等待动作就绪 · 第 {waiting.map(i=>i+1).join('、')} 镜</small>}
           <button className="link" disabled={!done(p)||!!inQueue} onClick={()=>submit(ids,'video')}
             aria-describedby={reruns?'batch-warning':undefined}>生成整集 · {p.shots.length} 镜</button>
@@ -258,11 +295,15 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
         {busy&&job?<div className="motion-stack">
           <div className="line render-status"><b>{status(s)}</b><small>{job.kind==='video'?renderName(job):'动作设计'}</small></div>
           <progress aria-label="本镜采样进度" max={job.total??20} value={job.phase==='采样'?job.step:undefined}/>
+          {job.kind==='video'&&job.status==='queued'&&!job.cancelRequested&&
+            <button className="primary" onClick={()=>void prioritize(job.id)}>优先生成本镜</button>}
           <button className="outline" disabled={job.cancelRequested} onClick={()=>cancel(job.id)}>取消本镜任务</button>
         </div>:<div className="motion-stack">
           <button className="primary" disabled={!ready||!s.cut?.motion?.trim()} aria-label={action+'本镜视频'}
             aria-describedby="render-target" onClick={()=>submit([p.index],'video')}>
             <Icon name="film"/>{action}<span id="render-target">第 {num(p.index+1)} 镜 · {profile.label}</span></button>
+          {match&&<button className="link" onClick={()=>{setFocus(match.id);setCompare(undefined);monitor.current?.scrollIntoView({block:'nearest'})}}>
+            查看同配置 V{match.version}</button>}
           {!ready&&<p className="hint">请先返回分镜编辑，生成本镜首帧。</p>}
           {ready&&!s.cut?.motion?.trim()&&<p className="hint">请先在动作设计中填写动作与运镜。</p>}
         </div>}

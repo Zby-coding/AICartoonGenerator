@@ -23,7 +23,7 @@ from .local_images import Conflict, EmbeddedImages, ImageQueue
 DIST = BASE.parent / "frontend" / "dist"
 DEFAULT_HOME = r"D:\ComfyUIV9.5-AiDrawing\ComfyUIV9.5\ComfyUI-V9.5"
 JOB_PATH = re.compile(r"/api/images/([a-f0-9]{32})(/cancel|/image\.png)?")
-VIDEO_PATH = re.compile(r"/api/videos/([a-f0-9]{32})(/cancel|/delete|/clip\.mp4)?")
+VIDEO_PATH = re.compile(r"/api/videos/([a-f0-9]{32})(/cancel|/delete|/prioritize|/clip\.mp4)?")
 TYPES = {".png":"image/png", ".js":"text/javascript", ".css":"text/css"}
 
 
@@ -170,8 +170,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.library(payload)
             if path == "/api/export":
                 return self.export(payload)
+            if path == "/api/videos/available":
+                return self.reply({"available":jobs.available_videos(payload.get("takes"))})
             if path == "/api/videos":
                 return self.reply(jobs.submit(payload, video=True))
+            if video and video[2] == "/prioritize":
+                return self.reply(jobs.prioritize(video[1]))
             if video and video[2] == "/delete":
                 return self.reply(jobs.remove_video(video[1]))
             if video and video[2] == "/cancel":

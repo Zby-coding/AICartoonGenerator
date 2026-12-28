@@ -20,6 +20,7 @@ class Renderer:
         self.root = root
         self.movie = root/"source.mp4"
         self.requests = []
+        self.hold = False
         convert("-f","lavfi","-i","testsrc2=s=640x360:d=5:r=24","-c:v","libx264",str(self.movie))
 
     def release(self):
@@ -32,6 +33,11 @@ class Renderer:
         if req["kind"] == "motion":
             out.write_text("0–1秒 抬头\n1–3秒 凝视窗外\n3–5秒 微笑",encoding="utf8")
         elif req["kind"] == "video":
+            deadline = time.monotonic()+10
+            while self.hold and time.monotonic()<deadline:
+                if progress():
+                    return None
+                await asyncio.sleep(.05)
             for i in range(5):
                 if progress(step=i, phase="采样"):
                     return None
@@ -146,6 +152,24 @@ def run():
             click("采用 V2")
             click("采用 V1")
             expect(page.locator(".motion-shots button").first).to_be_visible()
+            verified = []
+            page.on('response',lambda r:verified.append(r.status) if r.url.endswith('/api/videos/available') else None)
+            click('快速')
+            button(page,'按当前档选缺片').click(timeout=1500)
+            expect(button(page,'生成选中镜头 (1)')).to_be_enabled()
+            expect(page.get_by_label('选择镜头 02')).to_be_checked()
+            expect(page.get_by_label('选择镜头 01')).not_to_be_checked()
+            click('高质量')
+            click('按当前档选缺片')
+            expect(button(page,'生成选中镜头 (2)')).to_be_enabled()
+            expect(page.get_by_label('选择镜头 03')).to_be_checked()
+            click('查看同配置 V2')
+            expect(page.locator('.watch-version')).to_contain_text('正在预览 V2')
+            expect(page.locator('.motion-tag')).to_have_text('已采用 V1')
+            assert verified == [200,200] and len([r for r in renderer.requests if r['kind']=='video'])==3
+            click('预览 V1 · Wan 2.2 · 快速')
+            page.get_by_label('选择镜头 02').uncheck()
+            page.get_by_label('选择镜头 03').uncheck()
             check_library(page,url,root)
             layout("motion")
             page.set_viewport_size({"width":390,"height":844})
@@ -285,14 +309,48 @@ def run():
                 assert movie.streams.video[0].codec_context.name=="h264"
                 assert len(list(movie.decode(video=0)))==336
             click("动态视频")
+            renderer.hold = True
             click("生成整集 · 3 镜")
+            queued = page.locator('.motion-shots button').filter(has_text='视频排队')
+            expect(queued).to_have_count(2,timeout=6500)
+            queued.last.click()
+            key = page.evaluate("""() => {
+                const db=JSON.parse(localStorage.getItem('manai.design.v1')), p=db.list[db.current]
+                return p.shots[p.index].cut.job.id
+            }""")
+            click('优先生成本镜')
+            expect(page.get_by_text('已移至队首',exact=False)).to_be_visible()
+            renderer.hold = False
+            for _ in range(100):
+                if renderer.requests[-1]['id'] == key:
+                    break
+                time.sleep(.04)
+            assert renderer.requests[-1]['id'] == key
             expect(button(page,"停止队列")).to_be_visible()
             click("停止队列")
             expect(page.locator(".motion-queue")).to_have_count(0,timeout=15000)
             expect(page.locator(".motion-work .workhead")).to_contain_text("2 镜动态")
+            check_corrupt_storage(page,url)
             assert not errors,errors
         browser.close()
     print("PASS motion drafts, batch/reload, version compare, rollback, deletion, mixed playback, MP4, cancellation")
+
+
+def check_corrupt_storage(page, url):
+    try:
+        page.evaluate("localStorage.setItem('manai.design.v1','{unfinished edit')")
+        page.goto(url+'/#studio')
+        page.reload()
+        expect(page.locator('.saved')).to_contain_text('仅本次有效')
+        expect(button(page,'我的项目')).to_be_visible()
+        button(page,'我的项目').click()
+        expect(page.locator('.library-backup')).to_be_visible()
+        expect(button(page,'备份项目库')).to_be_disabled()
+        expect(button(page,'恢复备份')).to_be_disabled()
+        assert page.evaluate("localStorage.getItem('manai.design.v1')") == '{unfinished edit'
+        button(page,'关闭').click()
+    finally:
+        page.evaluate("localStorage.removeItem('manai.design.v1')")
 
 
 if __name__=="__main__":

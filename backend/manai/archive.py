@@ -1,11 +1,13 @@
 """Portable local projects. Only referenced successful media may enter the queue."""
+import copy
+import hashlib
 import json
 from pathlib import Path
 import shutil
 import stat
 from tempfile import TemporaryDirectory
 from uuid import uuid4
-from zipfile import ZipFile, ZIP_STORED
+from zipfile import ZipFile, ZipInfo, ZIP_STORED
 
 from .local_images import KEY, validate, validate_video
 from .metrics import checksum
@@ -22,6 +24,8 @@ def _check(condition, message="项目库格式无效，请使用工作台生成�
 
 def _references(library, source, *, importing=False):
     """Validate the project graph and remap only identifiers, never user text."""
+    if not importing:
+        library, source = copy.deepcopy(library), copy.deepcopy(source)
     records, names, locations = {}, {}, {}
 
     def visit(key, kind):
@@ -53,6 +57,9 @@ def _references(library, source, *, importing=False):
             else:
                 job['visual'] = visit(job['visual'], 'board')
         if job['status'] in ('failed','cancelled'):
+            _check(isinstance(job['id'], str) and KEY.fullmatch(job['id']))
+            if importing:
+                job['id'] = uuid4().hex
             job['rejected'] = True
             if 'previous' in job:
                 image(job['previous'], kind)
@@ -130,10 +137,16 @@ def backup(jobs, library, stream):
             path = jobs.root / name
             _check(path.is_file() and path.resolve() == path, f'{locations[key]} 找不到素材 {name}')
             _check(stream.tell() + path.stat().st_size <= MAX_ARCHIVE, '备份超过 1 GiB')
-            digest = checksum(path)
-            _check(not job['sha256'] or job['sha256'] == digest, f'{locations[key]} 素材校验失败 {name}')
-            job['sha256'] = digest
-            archive.write(path, name)
+            info = ZipInfo.from_file(path, name)
+            info.compress_type = ZIP_STORED
+            digest = hashlib.sha256()
+            with path.open('rb') as source, archive.open(info, 'w', force_zip64=True) as target:
+                for chunk in iter(lambda: source.read(1024*1024), b''):
+                    digest.update(chunk)
+                    target.write(chunk)
+            _check(not job['sha256'] or job['sha256'] == digest.hexdigest(),
+                   f'{locations[key]} 素材校验失败 {name}')
+            job['sha256'] = digest.hexdigest()
         manifest = json.dumps(dict(format=1, library=library, jobs=records), ensure_ascii=False, allow_nan=False).encode()
         _check(len(manifest) <= MAX_JSON, '项目清单过大')
         archive.writestr('manifest.json', manifest)
@@ -166,8 +179,16 @@ def restore(jobs, stream):
         with jobs.lock:
             for job in records.values():
                 _check(job['id'] not in jobs.jobs and not (jobs.root / job['id']).exists())
-            for job in records.values():
-                key = job['id']
-                (Path(temp) / key).rename(jobs.root / key)
-                jobs.jobs[key] = job
+            published = []
+            try:
+                for job in records.values():
+                    key = job['id']
+                    (Path(temp) / key).rename(jobs.root / key)
+                    jobs.jobs[key] = job
+                    published.append(key)
+            except BaseException:
+                for key in published:
+                    jobs.jobs.pop(key, None)
+                    shutil.rmtree(jobs.root / key, ignore_errors=True)
+                raise
         return library

@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {makeProject, LOCAL} from '../frontend/src/studio/project.ts'
-import {adopted, cutList, finishTask, hasCurrentTake, loopPoints, needsVideo, shotName, sourceTime, startTasks} from '../frontend/src/studio/motion.ts'
+import {adopted, cutList, finishTask, hasCurrentTake, loopPoints, matchingTakes, needsVideo, shotName, sourceTime, startTasks} from '../frontend/src/studio/motion.ts'
 
 function ready(){
   const p=makeProject()
@@ -93,4 +93,22 @@ test('only ready shots without a video for the current board need generation',()
   shots[4].job.status='failed'
   assert.deepEqual(shots.map(hasCurrentTake),[true,false,false,false,false,false])
   assert.deepEqual(shots.map(needsVideo),[false,true,false,false,false,true])
+})
+
+test('reuse matches the current frame, motion and exact render profile without changing the cut',()=>{
+  const p=ready(), s=p.shots[0]
+  const base={id:'wan',board:s.job.id,model:'wan',motion:'树叶飘落',version:1}
+  s.cut={motion:'  树叶飘落\n',selected:base.id,takes:[base,
+    {...base,id:'draft',profile:'draft'}, {...base,id:'h3',model:'h3'},
+    {...base,id:'old',board:'old'}, {...base,id:'wrong',motion:'下雪'},
+    {...base,id:'missing',motion:undefined}]}
+  const ids=()=>matchingTakes(p,s).map(t=>t.id)
+  assert.deepEqual(ids(),['wan'])
+  p.profile='draft'
+  assert.deepEqual(ids(),['draft'])
+  delete p.model
+  assert.deepEqual(ids(),['h3'])
+  assert.equal(adopted(s),base)
+  s.job.status='failed'
+  assert.deepEqual(ids(),[])
 })

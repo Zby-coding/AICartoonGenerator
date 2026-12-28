@@ -287,7 +287,7 @@ fieldset{border:0;padding:0;margin:0;min-width:0}
 .projects button,.qrow{display:flex;align-items:center;padding:11px 0;gap:18px;width:100%;justify-content:start;text-align:left}
 .projects button+button,.qrow+.qrow{border-top:1px solid var(--line)}
 .projects .frame,.qrow .frame{width:92px;height:58px;border-radius:8px;flex:none}
-.projects small{display:block;color:var(--quiet);margin-top:5px}
+.projects small{display:block;color:var(--quiet);margin-top:5px;white-space:normal;line-height:1.45}
 .projects .i{margin-left:auto}
 .projects span{max-width:70%}
 .qrows{max-height:460px;overflow:auto;padding-right:8px}

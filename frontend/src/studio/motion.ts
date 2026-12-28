@@ -25,6 +25,13 @@ export function pending(job?:Task){
 export function hasCurrentTake(s:Shot){
   return s.job?.status==='success'&&!!s.cut?.takes?.some(t=>t.board===s.job?.id)
 }
+export function matchingTakes(p:Project,s:Shot){
+  const motion=s.cut?.motion?.trim(), model=p.model??'h3'
+  if(!motion||s.job?.status!=='success')return []
+  const profile=model==='wan'?p.profile:undefined
+  return s.cut?.takes?.filter(t=>t.board===s.job?.id&&t.motion?.trim()===motion&&
+    t.model===model&&t.profile===profile)??[]
+}
 export function needsVideo(s:Shot){
   return s.job?.status==='success'&&!!s.cut?.motion?.trim()&&!pending(s.cut.job)&&!hasCurrentTake(s)
 }

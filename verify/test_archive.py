@@ -8,9 +8,11 @@ from threading import Thread
 import unittest
 from zipfile import ZipFile
 
+from backend.manai.archive import backup
 from backend.manai.local_server import create_server
 from backend.manai.media import convert
-from backend.manai.pipeline import save
+from backend.manai.pipeline import read, save
+from backend.manai.metrics import checksum
 
 
 class ArchiveTests(unittest.TestCase):
@@ -76,6 +78,14 @@ class ArchiveTests(unittest.TestCase):
         with create_server(target, 0) as server:
             self.assertEqual(server.jobs.get(take['id'])['status'],'success')
 
+    def test_backup_does_not_rewrite_the_live_project_library(self):
+        self.db['list'][0]['shots'][0]['cut']['job'] = dict(
+            kind='video',id='3'*32,status='cancelled')
+        before = json.loads(json.dumps(self.db))
+        with create_server(self.root,0) as server:
+            backup(server.jobs,self.db,BytesIO())
+        self.assertEqual(self.db,before)
+
     def test_restore_rejects_corruption_without_publishing_partial_jobs(self):
         with ZipFile(BytesIO(self.backup())) as archive:
             files = {name:archive.read(name) for name in archive.namelist()}
@@ -124,6 +134,43 @@ class ArchiveTests(unittest.TestCase):
         board = copy['otherJob']['id']
         self.assertNotEqual(board,self.board)
         self.assertEqual(copy['job']['previous']['id'],board)
+        self.assertNotEqual(copy['job']['id'],'3'*32)
+        self.assertRegex(copy['job']['id'],'^[0-9a-f]{32}$')
         self.assertEqual(copy['otherCut']['motionSource'],board)
         self.assertEqual(copy['job']['visual'],board)
         self.assertEqual(copy['otherCut']['takes'][0]['board'],board)
+
+    def test_only_intact_versions_with_verified_inputs_can_skip_inference(self):
+        for path in [self.movie,self.root/self.board/'result.png']:
+            job = path.parent/'job.json'
+            save(job, dict(read(job),sha256=checksum(path)))
+        take = dict(id=self.clip,board=self.board,model='wan',motion='转向',seed=6)
+        def check(**changes):
+            status, data = self.request(self.root,'/api/videos/available',dict(takes=[dict(take,**changes)]))
+            self.assertEqual(status, 200)
+            return json.loads(data)['available']
+        self.assertEqual(check(), [self.clip])
+        for changes in [dict(seed=7),dict(board='3'*32),dict(model='h3'),dict(profile='draft'),dict(motion='直行')]:
+            self.assertEqual(check(**changes), [])
+        original = self.movie.read_bytes()
+        self.movie.write_bytes(original[:-20])
+        self.assertEqual(check(), [])
+        self.movie.write_bytes(original)
+        (self.root/self.board/'result.png').write_bytes(b'corrupted')
+        self.assertEqual(check(), [])
+        self.assertEqual(len(list(self.root.glob('*/job.json'))), 2)
+
+    def test_old_jobs_without_a_digest_are_verified_once_then_reused(self):
+        for path in [self.movie,self.root/self.board/'result.png']:
+            job = path.parent/'job.json'
+            save(job, {k:v for k,v in read(job).items() if k != 'sha256'})
+        take = dict(id=self.clip,board=self.board,model='wan',motion='转向',seed=6)
+        def check():
+            status, data = self.request(self.root,'/api/videos/available',dict(takes=[take]))
+            self.assertEqual(status,200)
+            return json.loads(data)['available']
+        self.assertEqual(check(),[self.clip])
+        self.assertEqual(check(),[self.clip])
+        self.assertEqual(read(self.movie.parent/'job.json')['sha256'],checksum(self.movie))
+        self.movie.write_bytes(self.movie.read_bytes()+b'changed')
+        self.assertEqual(check(),[])

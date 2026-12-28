@@ -111,7 +111,7 @@ class ImageQueue:
             elif job["status"] == "success" and not self.result(key).is_file():
                 self.update(key, status="failed", error="找不到生成的素材，请重试")
 
-        for job in sorted(self.jobs.values(), key=lambda j: j.get("created", 0)):
+        for job in sorted(self.jobs.values(), key=lambda j: (-j.get("priority", 0), j.get("created", 0))):
             if job["status"] == "queued":
                 self.pending.put(job["id"])
 
@@ -181,6 +181,53 @@ class ImageQueue:
             self.pending.put(key)
             return self.get(key)
 
+    def available_videos(self, takes):
+        if not isinstance(takes, list) or len(takes) > 128:
+            raise ValueError("请检查待核对的视频版本")
+        verified = {}
+
+        def intact(job):
+            key = job["id"]
+            if key in verified:
+                return verified[key]
+            with self.lock:
+                current = self.jobs[key]
+                expected = current.get("sha256")
+                path = self.result(key)
+                usable = current["status"] == "success" and path.resolve() == path
+            if usable:
+                try:
+                    actual = checksum(path)
+                    if expected is None:
+                        with self.lock:
+                            current = self.jobs[key]
+                            usable = (current["status"] == "success"
+                                      and not ("sha256" in current and current["sha256"] != actual))
+                            if usable:
+                                self.update(key, sha256=actual)
+                    else:
+                        usable = expected == actual
+                except OSError:
+                    usable = False
+            verified[key] = usable
+            return verified[key]
+
+        available = []
+        for take in takes:
+            if not isinstance(take, dict) or not isinstance(take.get("id"), str) or not KEY.fullmatch(take["id"]):
+                raise ValueError("视频编号无效")
+            with self.lock:
+                clip = self.jobs.get(take["id"])
+                if not clip or clip["kind"] != "video":
+                    continue
+                req = clip["request"]
+                board = self.jobs.get(req["board"])
+            if (board and board["kind"] == "board" and take.get("seed") == clip["seed"]
+                    and all(take.get(k) == req.get(k) for k in ("board", "model", "profile", "motion"))
+                    and intact(board) and intact(clip)):
+                available.append(clip["id"])
+        return available
+
     def remove_video(self, key):
         with self.lock:
             job = self.jobs[key]
@@ -188,6 +235,18 @@ class ImageQueue:
                 raise Conflict("只能删除已完成的片段")
             self.result(key).unlink(missing_ok=True)
             return self.update(key, status="deleted")
+
+    def prioritize(self, key):
+        # Queue.get may already have handed a job to the worker before it takes self.lock.
+        with self.lock, self.pending.mutex:
+            job = self.jobs[key]
+            waiting = self.pending.queue
+            if job["kind"] != "video" or job["status"] != "queued" or key not in waiting:
+                raise Conflict("只能优先处理还在排队的视频")
+            result = self.update(key, priority=time.time_ns())
+            waiting.remove(key)
+            waiting.appendleft(key)
+            return result
 
     def cancel(self, key):
         with self.lock:
@@ -253,7 +312,7 @@ class ImageQueue:
                 else:
                     try:
                         output.replace(self.result(key))
-                        extra = {"sha256": checksum(self.result(key))} if meter else {}
+                        extra = {"sha256": checksum(self.result(key))}
                         if self.jobs[key]["kind"] == "motion":
                             extra["description"] = self.result(key).read_text("utf-8")
                         self.update(key, status="success", phase="完成", seconds=elapsed, **extra)

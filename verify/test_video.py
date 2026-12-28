@@ -146,3 +146,41 @@ class VideoTests(unittest.TestCase):
                 encode_frames(invalid, output, 64, 48)
             self.assertEqual(output.read_bytes(), good)
             self.assertFalse(output.with_suffix(".partial.mp4").exists())
+
+    def test_priority_survives_restart_and_never_restarts_an_active_shot(self):
+        jobs = self.queue()
+        keys = [jobs.submit(dict(self.request,id=uuid4().hex),video=True)['id'] for _ in range(4)]
+        jobs.prioritize(keys[2])
+        jobs.prioritize(keys[2])
+        jobs.cancel(keys[3])
+        with self.assertRaises(Conflict):
+            jobs.prioritize(keys[3])
+        jobs = ImageQueue(self.root)
+        order = []
+        finished = asyncio.Event()
+
+        class Renderer:
+            async def generate(renderer, job, progress):
+                order.append(job['id'])
+                if len(order) == 1:
+                    with self.assertRaises(Conflict):
+                        jobs.prioritize(job['id'])
+                    jobs.prioritize(keys[1])
+                output = self.root / job['id'] / 'fixture'
+                output.write_bytes(b'clip')
+                return output
+
+            def release(renderer):
+                finished.set()
+
+        async def run():
+            worker = asyncio.create_task(jobs.consume(Renderer()))
+            await asyncio.wait_for(finished.wait(), 4)
+            worker.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await worker
+
+        asyncio.run(run())
+        self.assertEqual(order,[keys[2],keys[1],keys[0]])
+        self.assertEqual(jobs.get(keys[3])['status'],'cancelled')
+        self.assertTrue(all(jobs.get(key)['status']=='success' for key in keys[:3]))
