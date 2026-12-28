@@ -9,12 +9,14 @@ export function Player({project,start=0,autoplay=false,pause=false,loops,onEditL
   const [position,setPosition]=useState(()=>duration(project,start))
   const screen=useRef<HTMLDivElement>(null)
   const [playing,setPlaying]=useState(autoplay)
+  const [failed,setFailed]=useState<string>()
   const [anchor,setAnchor]=useState<{time:number;end?:number}>({time:position})
   const points=useMemo(()=>loops?loopPoints(project).filter(point=>loops==='all'||point.index===start):[],[project,start,loops])
   const reviewing=points.find(point=>point.end===anchor.end)
   const total=duration(project)
   const shot=atTime(project,position)
   const video=adopted(shot)
+  const unavailable=video&&failed===video.id
   const localTime=position-duration(project,project.shots.indexOf(shot))
   useEffect(()=>{if(pause)setPlaying(false)},[pause])
 
@@ -40,6 +42,7 @@ export function Player({project,start=0,autoplay=false,pause=false,loops,onEditL
   },[playing,total,anchor])
 
   function seek(t:number,end?:number){
+    setFailed(undefined)
     setPosition(t)
     setAnchor({time:t,end})
   }
@@ -53,7 +56,9 @@ export function Player({project,start=0,autoplay=false,pause=false,loops,onEditL
   }
   return <div className="player" id="viewer">
     <div ref={screen} className={'display ratio'+project.ratio}>
-      {video?<Clip key={video.id} src={clipUrl(video.id)} clock={sourceTime(shot,localTime)}
+      {unavailable?<span role="alert">视频不可用，请检查本机服务后重试</span>:
+        video?<Clip key={video.id} src={clipUrl(video.id)} clock={sourceTime(shot,localTime)}
+        fail={()=>{setPlaying(false);setFailed(video.id)}}
         loop={shot.seconds>5&&shot.cut?.tail==='loop'}
         playing={playing&&(localTime<5||shot.cut?.tail==='loop')}/>:<ShotFrame p={project} shot={shot}/>}
       <div className="subtitle">{shot.caption}</div>
@@ -71,11 +76,12 @@ export function Player({project,start=0,autoplay=false,pause=false,loops,onEditL
       <button aria-label="重新播放" className="replay" onClick={()=>play(0)}><Icon name="redo"/></button>
     </div>
     {points.length>0&&<div className="loop-check">
-      <div><b>循环接点</b><span role="status">{!reviewing?'原片从头播放，留意画面回跳':
+      <div><b>循环接点</b><span role="status">{unavailable&&reviewing?'加载失败，点预览重试':
+        !reviewing?'原片从头播放，留意画面回跳':
         position>=reviewing.end?'预览结束，已停在本镜内':
         position<reviewing.at?'接点前 · 原片末尾':'接点后 · 回到片头'}</span></div>
       {points.map(({index,at,end})=>{
-        const active=reviewing?.index===index&&position<end
+        const active=!unavailable&&reviewing?.index===index&&position<end
         const action=active?(playing?'暂停':'继续'):'预览'
         return <div className="loop-actions" key={index}>
           <button className="loop-replay" data-active={active} aria-label={action+'第 '+num(index+1)+' 镜循环接点 '+time(at)}
@@ -90,20 +96,18 @@ export function Player({project,start=0,autoplay=false,pause=false,loops,onEditL
   </div>
 }
 
-function Clip({src,clock,playing,loop}:{src:string;clock:number;playing:boolean;loop:boolean}){
+function Clip({src,clock,playing,loop,fail}:{src:string;clock:number;playing:boolean;loop:boolean;fail:()=>void}){
   const ref=useRef<HTMLVideoElement>(null)
   const [ready,setReady]=useState(false)
-  const [failed,setFailed]=useState(false)
   useEffect(()=>{
     if(!ready||!ref.current)return
     const v=ref.current
     if(!playing)v.pause()
-    if(Math.abs(v.currentTime-clock)>(playing ? .18 : .012)&&!v.seeking)v.currentTime=clock
+    if((!playing||!v.seeking)&&Math.abs(v.currentTime-clock)>(playing ? .18 : .012))v.currentTime=clock
     if(playing&&v.paused&&!v.ended)void v.play().catch(err=>{
-      if(err.name!=='AbortError')setFailed(true)
+      if(err.name!=='AbortError'&&v.isConnected)fail()
     })
   },[clock,playing,ready])
-  return failed?<span role="alert">视频不可用，请检查本机服务与版本</span>:
-    <video ref={ref} src={src} muted playsInline loop={loop} onLoadedMetadata={()=>setReady(true)}
-      onError={()=>setFailed(true)}/>
+  return <video ref={ref} src={src} muted playsInline loop={loop} onLoadedMetadata={()=>setReady(true)}
+    onError={fail}/>
 }
