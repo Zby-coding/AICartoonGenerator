@@ -175,12 +175,16 @@ def run():
             expect(page.locator(".loop-replay")).to_have_count(0)
             page.get_by_label("超出 5 秒").select_option("loop")
             click("预览第 01 镜循环接点 00:05")
+            click("暂停第 01 镜循环接点 00:05")
+            expect(page.locator(".loop-check [role=status]")).to_contain_text("接点前")
+            click("继续第 01 镜循环接点 00:05")
             wait_video("document.querySelector('#viewer video')?.currentTime>4")
             wait_video("""(() => {
                 const video = document.querySelector('#viewer video')
                 return video?.paused && Math.abs(video.currentTime-.96)<.1
                     && Math.abs(Number(document.querySelector('#viewer input').value)-5.96)<.01
             })()""")
+            expect(page.locator(".loop-check [role=status]")).to_contain_text("预览结束")
             page.get_by_label("本镜字幕").fill("窗外下起了雪。")
             layout("timeline")
             click("编辑镜头 03")

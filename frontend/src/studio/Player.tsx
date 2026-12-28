@@ -11,6 +11,7 @@ export function Player({project,start=0,autoplay=false,pause=false,loops,onEditL
   const [playing,setPlaying]=useState(autoplay)
   const [anchor,setAnchor]=useState<{time:number;end?:number}>({time:position})
   const points=useMemo(()=>loops?loopPoints(project).filter(point=>loops==='all'||point.index===start):[],[project,start,loops])
+  const reviewing=points.find(point=>point.end===anchor.end)
   const total=duration(project)
   const shot=atTime(project,position)
   const video=adopted(shot)
@@ -46,6 +47,10 @@ export function Player({project,start=0,autoplay=false,pause=false,loops,onEditL
     seek(t>=total?0:t,end)
     setPlaying(true)
   }
+  function toggle(){
+    if(playing)setPlaying(false)
+    else play(position,reviewing&&position<reviewing.end?reviewing.end:undefined)
+  }
   return <div className="player" id="viewer">
     <div ref={screen} className={'display ratio'+project.ratio}>
       {video?<Clip key={video.id} src={clipUrl(video.id)} clock={sourceTime(shot,localTime)}
@@ -54,7 +59,7 @@ export function Player({project,start=0,autoplay=false,pause=false,loops,onEditL
       <div className="subtitle">{shot.caption}</div>
     </div>
     <div className="playerbar">
-      <button aria-label="播放或暂停" className="smallplay" onClick={()=>playing?setPlaying(false):play(position)}>
+      <button aria-label="播放或暂停" className="smallplay" onClick={toggle}>
         <Icon name={playing?'pause':'play'}/>
       </button>
       <span className="time">{time(position)}</span>
@@ -66,15 +71,21 @@ export function Player({project,start=0,autoplay=false,pause=false,loops,onEditL
       <button aria-label="重新播放" className="replay" onClick={()=>play(0)}><Icon name="redo"/></button>
     </div>
     {points.length>0&&<div className="loop-check">
-      <div><b>循环接点</b><span>原片从头播放，留意画面回跳</span></div>
-      {points.map(({index,at,end})=><div className="loop-actions" key={index}>
-        <button className="loop-replay" aria-label={'预览第 '+num(index+1)+' 镜循环接点 '+time(at)}
-          onClick={()=>play(at-1,end)}>
-          <Icon name="circleplay"/>{loops==='all'&&num(index+1)+' 镜 · '}预览 {time(at)}
-        </button>
-        {onEditLoop&&<button className="loop-edit" aria-label={'调整第 '+num(index+1)+' 镜片尾'}
-          onClick={()=>onEditLoop(index)}>调整片尾<Icon name="arrow"/></button>}
-      </div>)}
+      <div><b>循环接点</b><span role="status">{!reviewing?'原片从头播放，留意画面回跳':
+        position>=reviewing.end?'预览结束，已停在本镜内':
+        position<reviewing.at?'接点前 · 原片末尾':'接点后 · 回到片头'}</span></div>
+      {points.map(({index,at,end})=>{
+        const active=reviewing?.index===index&&position<end
+        const action=active?(playing?'暂停':'继续'):'预览'
+        return <div className="loop-actions" key={index}>
+          <button className="loop-replay" data-active={active} aria-label={action+'第 '+num(index+1)+' 镜循环接点 '+time(at)}
+            onClick={()=>active?toggle():play(at-1,end)}>
+            <Icon name={active&&playing?'pause':'circleplay'}/>{loops==='all'&&num(index+1)+' 镜 · '}{action} {time(at)}
+          </button>
+          {onEditLoop&&<button className="loop-edit" aria-label={'调整第 '+num(index+1)+' 镜片尾'}
+            onClick={()=>onEditLoop(index)}>调整片尾<Icon name="arrow"/></button>}
+        </div>
+      })}
     </div>}
   </div>
 }

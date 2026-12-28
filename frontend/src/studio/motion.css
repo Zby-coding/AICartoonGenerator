@@ -80,7 +80,8 @@
 .loop-edit{min-height:44px;gap:4px;color:inherit}
 .loop-edit:hover{text-decoration:underline}
 .loop-replay{min-height:44px;gap:5px;border-radius:10px;color:inherit;background:white;border:1px solid #e9c893;padding:0 10px;font-variant-numeric:tabular-nums}
-.loop-replay:hover{border-color:currentColor}
+#viewer .loop-replay:hover{border-color:currentColor;color:inherit}
+#viewer .loop-replay[data-active=true]{background:#854406;border-color:#854406;color:white}
 @media(max-width:1120px){
   .motion-grid{gap:12px;grid-template-columns:210px minmax(0,1fr) 266px}
   .motion-grid>.box{padding:15px}
