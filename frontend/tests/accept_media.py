@@ -106,13 +106,25 @@ def check_pictures(path, shots, ratio, *, issues=None):
             raise MediaError("原片帧数不符", shot=pos, frame=start, actual=len(original))
         indices = np.arange(shot["seconds"] * FPS) + round(shot.get("offset", 0) * FPS)
         indices = indices % len(original) if shot.get("tail") == "loop" else indices.clip(max=len(original)-1)
-        delta = np.abs(actual[start:start+len(indices)] - original[indices])[:, visible].mean(axis=(1,2))
+        output = actual[start:start+len(indices), visible]
+        reference = original[indices][:, visible]
+        error = np.abs(output - reference)
+        delta = error.mean(axis=(1,2))
         # Allow small colour changes introduced by the second H.264 encode.
-        if delta.max() > 3:
-            first = int(np.flatnonzero(delta>3)[0])
+        wrong = delta > 3
+        if clip:
+            # A small moving object can vanish into the full-frame mean. Compare only
+            # clearly changing pixels. A planned hold has no change in the reference.
+            moving = np.abs(np.diff(reference, axis=0)).max(axis=2) >= 12
+            for here, neighbor in ((slice(1,None), slice(None,-1)), (slice(None,-1), slice(1,None))):
+                aligned = (error[here].sum(axis=2) * moving).sum(axis=1)
+                adjacent = (np.abs(output[here] - reference[neighbor]).sum(axis=2) * moving).sum(axis=1)
+                wrong[here] |= (moving.sum(axis=1) >= 4) & (adjacent * 3 < aligned)
+        if wrong.any():
+            first = int(np.flatnonzero(wrong)[0])
             problem = MediaError("导出画面偏离所选素材", shot=pos, frame=start+first,
                                  expected_source_frame=int(indices[first]), rgb_error=round(float(delta[first]),3),
-                                 affected_frames=(np.flatnonzero(delta>3)+start).tolist())
+                                 affected_frames=(np.flatnonzero(wrong)+start).tolist())
             if issues is None:
                 raise problem
             issues.append(problem.details)

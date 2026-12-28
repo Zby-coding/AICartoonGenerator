@@ -127,6 +127,28 @@ class ExportTests(unittest.TestCase):
                 check_pictures(path,[dict(first,offset=0),last],2)
             self.assertEqual(exc.exception.details["shot"],1)
 
+    def test_repeated_neighbor_cannot_hide_a_dropped_frame_in_local_motion(self):
+        with tempfile.TemporaryDirectory(dir=self.movie.parent) as tmp:
+            root, clip = Path(tmp), "a"*32
+            (root/clip).mkdir()
+            source = root/clip/"result.mp4"
+            convert("-f", "lavfi", "-i", "color=gray:s=1440x900:r=24:d=5,"
+                    "drawbox=x=680:y=300:w=40:h=40:c=white:t=fill,crop=900:900:x=4*n:y=0",
+                    "-c:v", "libx264", str(source))
+            for neighbor in (39, 41):
+                path = root/f"repeat-{neighbor}.mp4"
+                convert("-i", str(source), "-filter_complex",
+                        f"[0:v][0:v]freezeframes=first=40:last=40:replace={neighbor}",
+                        "-c:v", "libx264", str(path))
+                self.assertEqual(inspect_source(path)["frames"], 120)
+                with self.subTest(neighbor=neighbor), self.assertRaisesRegex(MediaError, "画面") as error:
+                    check_pictures(path, [dict(clip=clip, seconds=5)], 2)
+                self.assertEqual(error.exception.details["frame"], 40)
+            held = root/"hold.mp4"
+            convert("-i", str(source), "-vf", "tpad=stop_mode=clone:stop_duration=1",
+                    "-c:v", "libx264", str(held))
+            self.assertLess(check_pictures(held, [dict(clip=clip, seconds=6, tail="hold")], 2), 3.)
+
     def test_reports_both_boundaries_when_two_shots_are_out_of_sync(self):
         first, second, blank = self.shots
         shifted = [dict(first, seconds=3), second, dict(blank, seconds=1)]
