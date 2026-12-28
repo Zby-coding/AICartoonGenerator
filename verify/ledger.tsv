@@ -1,0 +1,11 @@
+property	level	claim	source	sha256	check	detected_mutation
+shot-label	sampled	标题去重且保留自定义镜名	frontend/src/studio/motion.ts	f7040c991fe6f1c51456b7dc9acf02b1f1c8b04000b64b283ec10d7e654e283c	node --experimental-strip-types --test verify/motion.test.mjs	重复写入镜号
+preview-source	sampled	只有本首帧已采用的循环素材可试播	frontend/src/studio/motion.ts	f7040c991fe6f1c51456b7dc9acf02b1f1c8b04000b64b283ec10d7e654e283c	node --experimental-strip-types --test verify/motion.test.mjs	允许过期素材试播
+preview-end	sampled	循环预览停在当前镜末帧	frontend/src/studio/motion.ts	f7040c991fe6f1c51456b7dc9acf02b1f1c8b04000b64b283ec10d7e654e283c	node --experimental-strip-types --test verify/motion.test.mjs	停在下一镜第一帧
+state	sampled	仅试片 12 步，原档 20 步	backend/manai/local_images.py	5c2c0e5ac7a952ce5a0a7b8a08c45962c4a0bbbc8001900fd62eac059f9db949	python -B -X utf8 -m unittest discover -s verify -v	试片改为 20 步
+transition	sampled	过期首帧的结果不覆盖当前镜头	frontend/src/studio/motion.ts	f7040c991fe6f1c51456b7dc9acf02b1f1c8b04000b64b283ec10d7e654e283c	node --experimental-strip-types --test verify/motion.test.mjs	删除首帧编号比较
+precondition	sampled	拒绝 H3 试片和未完成的首帧	backend/manai/local_images.py	5c2c0e5ac7a952ce5a0a7b8a08c45962c4a0bbbc8001900fd62eac059f9db949	python -B -X utf8 -m unittest discover -s verify -v	允许 H3 试片
+postcondition	sampled	静止或缺帧的成片不替换原片	backend/manai/media.py	6cf5917862ab77d85249dbfdbe1a39dfeab86cd799454da470a9511e18cb67cb	python -B -X utf8 -m unittest discover -s verify -v	取消动态检测
+invariant	sampled	重做不替换已采用版本	frontend/src/studio/motion.ts	f7040c991fe6f1c51456b7dc9acf02b1f1c8b04000b64b283ec10d7e654e283c	node --experimental-strip-types --test verify/motion.test.mjs	重做后自动采用新版
+liveness	sampled	取消当前任务后下一镜可完成	backend/manai/local_images.py	5c2c0e5ac7a952ce5a0a7b8a08c45962c4a0bbbc8001900fd62eac059f9db949	python -B -X utf8 -m unittest discover -s verify -v	取消后仍标记运行中
+system	sampled	项目选择、排队和完成的试片档位保持一致	frontend/src/studio/motion.ts	f7040c991fe6f1c51456b7dc9acf02b1f1c8b04000b64b283ec10d7e654e283c	node --experimental-strip-types --test verify/motion.test.mjs	丢弃排队时的试片设置

@@ -47,22 +47,25 @@ export function Home({demo,setDemo,options,setOptions,idea,setIdea,showPlans,wat
       <div className="lead">
         <div className="poster" role="img" aria-label="云笙的真人与动漫形象"/>
         <div className="wrap leadin">
-          <h1>短剧漫剧，<br/><strong>全年不限量</strong></h1>
-          <div className="promises"><span><Icon name="calendar"/>按年授权</span><span><Icon name="coin"/>免 Token 计费</span><span><Icon name="infinity"/>不按条收费</span></div>
-          <p>本地生成速度取决于设备性能，云端按固定并发排队。</p>
+          <span className="lead-kicker"><Icon name="film"/>真人短剧　 /　动漫漫剧</span>
+          <h1>把你的故事，<br/><strong>拍成短剧</strong></h1>
+          <p>从剧本到分镜，逐镜设计动作，剪出完整故事。</p>
           <div className="leadbtn">
-            <button className="primary" onClick={showPlans}>查看年度授权<Icon name="arrow"/></button>
-            <button className="glass" onClick={()=>preview(0)}><Icon name="circleplay"/>观看样片</button>
+            <button className="glass" aria-label="观看样片" onClick={()=>preview(0)}><Icon name="circleplay"/>观看样片 <small>00:24</small></button>
+            <button onClick={showPlans}>查看年度授权<Icon name="ne"/></button>
           </div>
         </div>
       </div>
       <div id="compose">
-        <div className="thought">
-          <textarea id="idea" aria-label="故事或剧本" placeholder="写下一句话，或粘贴剧本，开始创作你的故事…" maxLength={20000}
-            value={idea} onChange={e=>setIdea(e.target.value)}/>
+        <div className="line script-heading">
+          <label htmlFor="idea"><Icon name="script"/>故事或剧本</label>
           <button className="samplefill" onClick={()=>{setIdea(example);document.getElementById('idea')?.focus()}}>
             <Icon name="wand"/>试试示例
           </button>
+        </div>
+        <div className="thought">
+          <textarea id="idea" aria-label="故事或剧本" placeholder="写下一句话，或粘贴剧本，开始创作你的故事…" maxLength={20000}
+            value={idea} onChange={e=>setIdea(e.target.value)}/>
         </div>
         <div className="bar">
           <button className="attach" title="导入 TXT / Markdown 剧本" aria-label="导入剧本" onClick={upload}><Icon name="plus"/></button>

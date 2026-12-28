@@ -5,6 +5,7 @@ from contextlib import closing, nullcontext
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -52,13 +53,14 @@ def draft(home, source, seconds):
 
 def canvas(source, model):
     ratio = read(source / "job.json")["request"]["ratio"]
-    sizes = {"wan": ((1280,704),(704,1280),(928,928)),
+    sizes = {"draft": ((640,352),(352,640),(480,480)),
+             "wan": ((1280,704),(704,1280),(928,928)),
              "h3": ((1344,768),(768,1344),(768,768))}
     return sizes[model][ratio]
 
 
 async def run(home, job_dir, folder, check):
-    from .local_images import validate_video
+    from .local_images import validate_video, video_steps
     job = read(job_dir / "job.json")
     req = job["request"]
     validate_video(req)
@@ -68,26 +70,28 @@ async def run(home, job_dir, folder, check):
         save(folder / "report.json", {"phase":"draft"})
         (folder / "draft.txt").write_text(draft(home, source, req["seconds"]), encoding="utf-8")
         return
-    report = {"stages": {}, "phase": "initializing", "model": req["model"]}
-    size = canvas(source, req["model"])
+    steps = video_steps(req)
+    report = {"stages": {}, "phase": "initializing", "model": req["model"], "steps": steps}
+    size = canvas(source, req.get("profile", req["model"]))
     if req["model"] == "h3":
         from . import h3_probe
-        opts = SimpleNamespace(comfy=home, source=source, steps=20, check=check)
+        opts = SimpleNamespace(comfy=home, source=source, steps=steps, check=check)
         await h3_probe.run(opts, folder, report, motion=req["motion"], seed=job["seed"], canvas=size)
     else:
-        spec = wan.quality_settings(source, *size, 20, copy_to=folder/"board.png", studio=True)
+        spec = wan.quality_settings(source, *size, steps, copy_to=folder/"board.png", studio=True)
         spec.update(source_run=source.name, motion=req["motion"], seed=(job["seed"]-2) % 2**63)
         report["settings"] = spec
-        await wan.probe(home, folder, report, spec, check=check)
+        await wan.probe(home, folder, report, spec, check=check, studio=True)
     report["status"] = "checked" if check else "success"
     save(folder / "report.json", report)
 
 
 def stage(report):
     record = report.get("stages", {}).get("video", {})
-    step = record.get("sampling", {}).get("step", report.get("step", 0))
+    sampling = record.get("sampling", {})
+    step = sampling.get("step", report.get("step", 0))
     phase = PHASES.get(report.get("phase"), "采样" if step else "加载模型")
-    if step == 20 and phase == "采样":
+    if step == sampling.get("total", report.get("steps", 20)) and phase == "采样":
         phase = "解码视频"
     return {"phase":phase, "step":step}
 
@@ -127,8 +131,18 @@ async def launch(home, folder, work, job, progress):
                 if progress(**(state if state != last else {})):
                     return None
                 last = state
-                await asyncio.sleep(.5)
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=.5)
+                except asyncio.TimeoutError:
+                    pass
         finally:
+            if proc.returncode is None and os.name == "nt":
+                # FFmpeg can still hold the temporary MP4 open after its parent exits.
+                try:
+                    await asyncio.to_thread(subprocess.run, ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+                                            capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
             if proc.returncode is None:
                 proc.kill()
             await proc.wait()
@@ -151,9 +165,12 @@ def main(argv=None):
     folder = (job_dir / opts.work).resolve() if opts.work else job_dir
     if folder != job_dir and folder.parent != job_dir:
         args.error("Invalid scratch folder")
-    for subdir in ("user", "temp", "cuda"):
+    for subdir in ("user", "temp"):
         (folder/subdir).mkdir(exist_ok=True)
-    os.environ.update(CUDA_CACHE_PATH=str(folder/"cuda"), HF_HUB_OFFLINE="1",
+    # Compiled CUDA kernels can outlive a shot. Keep media and model state isolated.
+    cache = job_dir.parent / "cuda"
+    cache.mkdir(exist_ok=True)
+    os.environ.update(CUDA_CACHE_PATH=str(cache), HF_HUB_OFFLINE="1",
                       HF_HUB_DISABLE_TELEMETRY="1", TRANSFORMERS_OFFLINE="1", DO_NOT_TRACK="1")
     # Different studio services have independent queues. Wait inside the
     # cancellable child, before importing either video model.

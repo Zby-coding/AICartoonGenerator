@@ -10,7 +10,10 @@ import sys
 import threading
 import shutil
 import select
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
+from zipfile import BadZipFile
+
+from .archive import backup, restore, MAX_ARCHIVE, MAX_JSON
 
 from .sequence import export_cut
 
@@ -20,7 +23,7 @@ from .local_images import Conflict, EmbeddedImages, ImageQueue
 DIST = BASE.parent / "frontend" / "dist"
 DEFAULT_HOME = r"D:\ComfyUIV9.5-AiDrawing\ComfyUIV9.5\ComfyUI-V9.5"
 JOB_PATH = re.compile(r"/api/images/([a-f0-9]{32})(/cancel|/image\.png)?")
-VIDEO_PATH = re.compile(r"/api/videos/([a-f0-9]{32})(/cancel|/delete|/clip\.mp4)?")
+VIDEO_PATH = re.compile(r"/api/videos/([a-f0-9]{32})(/cancel|/delete|/prioritize|/clip\.mp4)?")
 TYPES = {".png":"image/png", ".js":"text/javascript", ".css":"text/css"}
 
 
@@ -104,20 +107,53 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self.server.export_slot.release()
 
+    def library(self, payload=None, size=0):
+        jobs = self.server.jobs
+        if not self.server.export_slot.acquire(blocking=False):
+            raise Conflict("正在导出或恢复，请稍后再试")
+        try:
+            with TemporaryFile(dir=jobs.root) as stream:
+                if size:
+                    while size:
+                        data = self.rfile.read(min(256*1024, size))
+                        if not data:
+                            raise ValueError("备份上传中断")
+                        stream.write(data)
+                        size -= len(data)
+                    stream.seek(0)
+                    return self.reply(restore(jobs, stream))
+                backup(jobs, payload, stream)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(stream.tell()))
+                self.end_headers()
+                stream.seek(0)
+                shutil.copyfileobj(stream, self.wfile, 256*1024)
+        except (BadZipFile, KeyError, TypeError, AttributeError, OverflowError, IndexError) as exc:
+            raise ValueError("项目库或备份已损坏，请检查原文件") from exc
+        finally:
+            self.server.export_slot.release()
+
     def handle_request(self):
         jobs = self.server.jobs
         origin = self.server.origin
         post = self.command == "POST"
-        if post:
-            size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 256000:
-                return self.reply({"error":"任务请求过大或为空"}, 413)
-            body = self.rfile.read(size)
         if ("http://" + self.headers.get("Host", "") != origin
                 or self.headers.get("Origin", "" if post else origin) != origin
                 or self.headers.get("Sec-Fetch-Site") == "cross-site"):
             return self.reply({"error":"仅允许本机同源访问"}, 403)
         path = self.path.partition("?")[0]
+        if post:
+            size = int(self.headers.get("Content-Length", "0"))
+            limit = {"/api/library/backup":MAX_JSON, "/api/library/restore":MAX_ARCHIVE}.get(path, 256000)
+            if not 0 < size <= limit:
+                return self.reply({"error":"请求过大或为空，备份上限 1 GiB"}, 413)
+            if path == "/api/library/restore":
+                if self.headers.get_content_type() != "application/zip":
+                    return self.reply({"error":"请选择项目库 ZIP 文件"}, 415)
+                return self.library(size=size)
+            body = self.rfile.read(size)
         match = JOB_PATH.fullmatch(path)
         video = VIDEO_PATH.fullmatch(path)
         if match or video:
@@ -130,10 +166,16 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(body)
             if not isinstance(payload, dict):
                 raise ValueError("请求格式无效")
+            if path == "/api/library/backup":
+                return self.library(payload)
             if path == "/api/export":
                 return self.export(payload)
+            if path == "/api/videos/available":
+                return self.reply({"available":jobs.available_videos(payload.get("takes"))})
             if path == "/api/videos":
                 return self.reply(jobs.submit(payload, video=True))
+            if video and video[2] == "/prioritize":
+                return self.reply(jobs.prioritize(video[1]))
             if video and video[2] == "/delete":
                 return self.reply(jobs.remove_video(video[1]))
             if video and video[2] == "/cancel":
@@ -156,9 +198,12 @@ class Handler(BaseHTTPRequestHandler):
             html = (DIST / "index.html").read_text(encoding="utf-8")
             html = html.replace("</head>", '<meta name="manai-local" content="images"></head>')
             return self.reply(html.encode(), mime="text/html; charset=utf-8")
-        elif path in self.server.assets:
-            asset = self.server.assets[path]
-            return self.reply(asset.read_bytes(), mime=TYPES[asset.suffix])
+        elif path.startswith("/assets/"):
+            # A rebuild can replace the hashed bundle during a long render.
+            for asset in (DIST / "assets").glob("*"):
+                if (path == "/assets/"+asset.name and asset.suffix in TYPES
+                        and asset.is_file() and not asset.is_symlink()):
+                    return self.reply(asset.read_bytes(), mime=TYPES[asset.suffix])
         self.reply({"error":"任务或资源不存在"}, 404)
 
     def do_GET(self):
@@ -182,7 +227,6 @@ def create_server(root, port):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     try:
         server.origin = f"http://127.0.0.1:{server.server_port}"
-        server.assets = {"/assets/"+p.name:p for p in (DIST/"assets").glob("*") if p.suffix in TYPES}
         server.jobs = ImageQueue(root)
         server.export_slot = threading.Lock()
         return server

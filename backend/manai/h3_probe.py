@@ -13,7 +13,7 @@ from .batch_lock import video_worker
 from .embedded_probe import BASE, board_input, configure_comfy, gpu, offline
 from .graphs import FRAMES, prompts
 from .metrics import StageClock
-from .media import check_encoder, encode
+from .media import check_encoder, encode, encode_frames
 from .pipeline import save
 
 
@@ -97,12 +97,14 @@ def sample(files, positive, latent, seed, steps, *, sampler=None, clock=None):
     return result["samples"].unbind()[0].cpu().contiguous()
 
 
-def decode(files, video, root, width=WIDTH, height=HEIGHT):
+def decode(files, video, root, width=WIDTH, height=HEIGHT, *, studio=False):
     import nodes
     vae = nodes.VAELoader().load_vae(files["vae"]["name"])[0]
     images = nodes.VAEDecode().decode(vae, {"samples": video})[0]
     if tuple(images.shape) != (LENGTH, height, width, 3):
         raise ValueError(f"Unexpected H3 output {tuple(images.shape)}")
+    if studio:
+        return images[:FRAMES].cpu().numpy()
     frames = root / "frames"
     frames.mkdir()
     paths = nodes.SaveImage().save_images(images[:FRAMES], "frames/h3")["ui"]["images"]
@@ -169,12 +171,16 @@ async def run(opts, root, report, *, motion=None, seed=None, canvas=None):
             comfy.utils.set_progress_bar_global_hook(None)
         del positive, latent
         release()
-        save_file({"video": video}, str(root / "video.safetensors"))
+        if not canvas:
+            save_file({"video": video}, str(root / "video.safetensors"))
         mark("decoding", after_sampling=gpu())
-        decode(files, video, root, width, height)
+        frames = decode(files, video, root, width, height, studio=bool(canvas))
         release()
         mark("encoding", after_decoding=gpu())
-        media = encode(root / "frames", root / "shot.mp4", width, height)
+        if canvas:
+            media = encode_frames(frames, root / "shot.mp4", width, height)
+        else:
+            media = encode(root / "frames", root / "shot.mp4", width, height)
         mark("complete", media=media)
 
 

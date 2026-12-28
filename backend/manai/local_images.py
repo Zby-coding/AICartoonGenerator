@@ -72,14 +72,20 @@ def validate_video(request):
                 or type(request["seconds"]) is not int or not 2 <= request["seconds"] <= 10):
             raise ValueError("请指定分镜及有效时长")
         return
-    if set(request) != {"id", "kind", "board", "model", "motion"} or request["kind"] != "video":
+    if set(request) - {"profile"} != {"id", "kind", "board", "model", "motion"} or request["kind"] != "video":
         raise ValueError("请指定分镜、模型及动作")
     if request["model"] not in ("h3", "wan"):
         raise ValueError("请选择 H3 或 Wan")
+    if "profile" in request and (request["model"] != "wan" or request["profile"] != "draft"):
+        raise ValueError("试片仅支持 Wan，请检查生成档位")
     text = request["motion"]
     if not isinstance(text, str) or not text.strip() or len(text) > 1200:
         raise ValueError("请填写 1 至 1200 字的动作描述")
     text.encode("utf-8")
+
+
+def video_steps(request):
+    return 12 if request.get("profile") == "draft" else 20
 
 
 class ImageQueue:
@@ -105,7 +111,7 @@ class ImageQueue:
             elif job["status"] == "success" and not self.result(key).is_file():
                 self.update(key, status="failed", error="找不到生成的素材，请重试")
 
-        for job in sorted(self.jobs.values(), key=lambda j: j.get("created", 0)):
+        for job in sorted(self.jobs.values(), key=lambda j: (-j.get("priority", 0), j.get("created", 0))):
             if job["status"] == "queued":
                 self.pending.put(job["id"])
 
@@ -168,11 +174,59 @@ class ImageQueue:
                 raise Conflict("本机队列已满，请稍后重试")
             (self.root / key).mkdir()
             job = dict(id=key, kind=request["kind"], request=request, status="queued",
-                       seed=randbits(48), step=0, total=20 if video else 4, phase="等待显卡", created=time.time())
+                       seed=randbits(48), step=0, total=video_steps(request) if video else 4,
+                       phase="等待显卡", created=time.time())
             save(self.root / key / "job.json", job)
             self.jobs[key] = job
             self.pending.put(key)
             return self.get(key)
+
+    def available_videos(self, takes):
+        if not isinstance(takes, list) or len(takes) > 128:
+            raise ValueError("请检查待核对的视频版本")
+        verified = {}
+
+        def intact(job):
+            key = job["id"]
+            if key in verified:
+                return verified[key]
+            with self.lock:
+                current = self.jobs[key]
+                expected = current.get("sha256")
+                path = self.result(key)
+                usable = current["status"] == "success" and path.resolve() == path
+            if usable:
+                try:
+                    actual = checksum(path)
+                    if expected is None:
+                        with self.lock:
+                            current = self.jobs[key]
+                            usable = (current["status"] == "success"
+                                      and not ("sha256" in current and current["sha256"] != actual))
+                            if usable:
+                                self.update(key, sha256=actual)
+                    else:
+                        usable = expected == actual
+                except OSError:
+                    usable = False
+            verified[key] = usable
+            return verified[key]
+
+        available = []
+        for take in takes:
+            if not isinstance(take, dict) or not isinstance(take.get("id"), str) or not KEY.fullmatch(take["id"]):
+                raise ValueError("视频编号无效")
+            with self.lock:
+                clip = self.jobs.get(take["id"])
+                if not clip or clip["kind"] != "video":
+                    continue
+                req = clip["request"]
+                board = self.jobs.get(req["board"])
+            if (board and board["kind"] == "board" and take.get("seed") == clip["seed"]
+                    and all(take.get(k) == req.get(k) for k in ("board", "model", "profile", "motion"))
+                    and intact(board) and intact(clip)):
+                available.append(clip["id"])
+        return available
 
     def remove_video(self, key):
         with self.lock:
@@ -181,6 +235,18 @@ class ImageQueue:
                 raise Conflict("只能删除已完成的片段")
             self.result(key).unlink(missing_ok=True)
             return self.update(key, status="deleted")
+
+    def prioritize(self, key):
+        # Queue.get may already have handed a job to the worker before it takes self.lock.
+        with self.lock, self.pending.mutex:
+            job = self.jobs[key]
+            waiting = self.pending.queue
+            if job["kind"] != "video" or job["status"] != "queued" or key not in waiting:
+                raise Conflict("只能优先处理还在排队的视频")
+            result = self.update(key, priority=time.time_ns())
+            waiting.remove(key)
+            waiting.appendleft(key)
+            return result
 
     def cancel(self, key):
         with self.lock:
@@ -246,7 +312,7 @@ class ImageQueue:
                 else:
                     try:
                         output.replace(self.result(key))
-                        extra = {"sha256": checksum(self.result(key))} if meter else {}
+                        extra = {"sha256": checksum(self.result(key))}
                         if self.jobs[key]["kind"] == "motion":
                             extra["description"] = self.result(key).read_text("utf-8")
                         self.update(key, status="success", phase="完成", seconds=elapsed, **extra)
