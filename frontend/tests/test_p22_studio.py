@@ -59,6 +59,20 @@ class StudioTests(unittest.TestCase):
                 run(runs, config, service=service, produce=root.name)
             self.assertEqual(read(root/"acceptance.json"), failed)
             clip.write_bytes(data)
+            snapshot = root/"completed-1.json"
+            state = read(snapshot)
+            entry, = [e for e in state["origins"][0]["localStorage"] if e["name"] == "manai.design.v1"]
+            saved = entry["value"]
+            library = json.loads(saved)
+            take = library["list"][0]["shots"][0]["cut"]["takes"][0]
+            self.assertEqual(take["elapsed"], read(clip.parent/"job.json")["seconds"])
+            take["elapsed"] += 1
+            entry["value"] = json.dumps(library)
+            save(snapshot, state)
+            with self.assertRaisesRegex(ValueError, "原片"):
+                run(runs, config, service=service, produce=root.name)
+            entry["value"] = saved
+            save(snapshot, state)
             run(runs, config, service=service, produce=root.name)
             result = read(root/"acceptance.json")
             self.assertEqual(result["status"], "complete")

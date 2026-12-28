@@ -425,8 +425,11 @@ def resume_group(root, config, previous):
             job = load_job(root, uid, "video")
             path = evidence(root, uid+"/result.mp4")
             expected = dict(id=uid, model=take["model"], board=item["board"], motion=item["motion"])
+            version_data = dict(expected, version=version, seed=job["seed"])
+            if "elapsed" in take:
+                version_data["elapsed"] = job["seconds"]
             if (uid in ids or job["request"] != dict(expected, kind="video")
-                    or take != dict(expected, version=version, seed=job["seed"])
+                    or take != version_data
                     or job["sha256"] != checksum(path)):
                 raise ValueError(f"{n} 原片校验失败")
             inspect_source(path)
