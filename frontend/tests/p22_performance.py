@@ -1,4 +1,5 @@
 """Build a read-only performance view over P2.2 queue and driver evidence."""
+from collections import Counter
 from pathlib import Path
 import sys
 import json
@@ -68,7 +69,6 @@ def task(root, key, attempt, index, errors):
     shot, _, stage = key.partition(".")
     return dict(batch=root.name, shot=int(shot) if shot.isdigit() else None, stage=stage or key,
                 id=uid, model=model, attempt=index+1, reason=attempt.get("reason"),
-                retry=0 if attempt.get("reason") == "comparison" else index,
                 status=job.get("status", attempt.get("status")), error=error,
                 failure_phase=phase if error else None,
                 execution_s=duration, total_s=total, disk_bytes=size(output),
@@ -87,8 +87,12 @@ def diagnose(root, report):
     rows = []
     lost = set()
     for key, attempts in report["attempts"].items():
+        previous = Counter()
         for index, item in enumerate(attempts):
-            rows.append(task(root, key, item, index, errors))
+            row = task(root, key, item, index, errors)
+            row["retry"] = previous[row["model"]]
+            previous[row["model"]] += 1
+            rows.append(row)
             path = item.get("file")
             if path and ((item.get("sha256") and not intact(root/path, item["sha256"]))
                          or (rows[-1]["status"] == "success" and not (root/path).is_file())):

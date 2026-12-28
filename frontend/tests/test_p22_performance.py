@@ -7,6 +7,14 @@ from p22_performance import diagnose
 
 
 class PerformanceTests(unittest.TestCase):
+    def test_comparison_retries_are_counted_within_shot_and_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            attempts = [dict(id=f"{i:032x}", request=dict(kind="video", model=model), reason=reason)
+                        for i, (model, reason) in enumerate([("wan", None), ("h3", "comparison"), ("h3", "retry")])]
+            rows = diagnose(Path(tmp), dict(attempts={"5.video":attempts}))["tasks"]
+            self.assertEqual([row["attempt"] for row in rows], [1, 2, 3])
+            self.assertEqual([row["retry"] for row in rows], [0, 0, 1])
+
     def test_attempts_thresholds_failures_and_missing_data(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
