@@ -3,8 +3,8 @@ import {atTime,duration,num,time,type Project} from './project'
 import {adopted,clipUrl,loopPoints,sourceTime} from './motion'
 import {ShotFrame,Icon} from './ui'
 
-export function Player({project,start=0,autoplay=false,pause=false,loops}: {
-  project:Project; start?:number; autoplay?:boolean;pause?:boolean;loops?:'current'|'all'
+export function Player({project,start=0,autoplay=false,pause=false,loops,onEditLoop}: {
+  project:Project; start?:number; autoplay?:boolean;pause?:boolean;loops?:'current'|'all';onEditLoop?:(index:number)=>void
 }){
   const [position,setPosition]=useState(()=>duration(project,start))
   const [playing,setPlaying]=useState(autoplay)
@@ -59,11 +59,14 @@ export function Player({project,start=0,autoplay=false,pause=false,loops}: {
     </div>
     {points.length>0&&<div className="loop-check">
       <div><b>循环接点</b><span>原片从头播放，留意画面回跳</span></div>
-      {points.map(({index,at,end})=><button key={index} className="loop-replay"
-        aria-label={'预览第 '+num(index+1)+' 镜循环接点 '+time(at)}
-        onClick={()=>play(at-1,end)}>
-        <Icon name="circleplay"/>{loops==='all'&&num(index+1)+' 镜 · '}预览 {time(at)}
-      </button>)}
+      {points.map(({index,at,end})=><div className="loop-actions" key={index}>
+        <button className="loop-replay" aria-label={'预览第 '+num(index+1)+' 镜循环接点 '+time(at)}
+          onClick={()=>play(at-1,end)}>
+          <Icon name="circleplay"/>{loops==='all'&&num(index+1)+' 镜 · '}预览 {time(at)}
+        </button>
+        {onEditLoop&&<button className="loop-edit" aria-label={'调整第 '+num(index+1)+' 镜片尾'}
+          onClick={()=>onEditLoop(index)}>调整片尾<Icon name="arrow"/></button>}
+      </div>)}
     </div>}
   </div>
 }

@@ -43,7 +43,7 @@ export function Studio({p,library,edit,update,run,generate,cancel,changeMode,not
   const stageIndex=stages.indexOf(local&&p.step===Stage.queue?Stage.board:p.step)
   const portrait=p.character
   const portraitUrl=imageUrl(portrait)
-  function step(step:Step){
+  function step(step:Step,index=p.index){
     if(step>Stage.script&&!p.confirmed)return notify('请先确认剧本，拆解分镜')
     if(step>Stage.role&&!p.locked)return notify('请先确认角色形象')
     if(step===Stage.motion){
@@ -52,7 +52,7 @@ export function Studio({p,library,edit,update,run,generate,cancel,changeMode,not
       return update({...startTasks(p,missing,'motion'),step})
     }
     if((step===Stage.preview||step===Stage.edit)&&!done(p))return notify('请先在生成队列完成全部分镜')
-    update({step})
+    update({step,index})
   }
   const change:SetOption=(key,value)=>{
     if(p[key]===value)return
@@ -173,7 +173,7 @@ export function Studio({p,library,edit,update,run,generate,cancel,changeMode,not
         <div className="line"><h2>{p.title}</h2><Status label="已完成"/></div>
         <p className="note">{films[p.type]} · {ratios[p.ratio]} · {duration(p)} 秒　/　{hasVideo?'已采用 '+p.shots.filter(adopted).length+' 个动态片段':'静态分镜预演'}，含字幕，无音轨。</p>
         {p.shots.some(s=>pending(s.cut?.job))&&<p className="hint">仍有任务进行中，导出使用当前已采用的素材。</p>}
-        <Player project={p} pause={modalOpen} loops={local?'all':undefined}/>
+          <Player project={p} pause={modalOpen} loops={local?'all':undefined} onEditLoop={index=>step(Stage.edit,index)}/>
         <div className="line actions">
           <button className="outline" onClick={()=>step(Stage.board)}>返回编辑</button>
           <div className="flex">

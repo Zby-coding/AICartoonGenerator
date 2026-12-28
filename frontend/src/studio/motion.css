@@ -67,7 +67,10 @@
 #viewer .seek-track input[type=range]{width:100%}
 .seek-track i{position:absolute;height:15px;width:3px;margin-left:-1px;border-radius:3px;background:#c4690d;box-shadow:0 0 0 1px white;pointer-events:none}
 .loop-check{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px;padding:10px 12px;border-radius:12px;background:#fff7e9;color:#713b05;font-size:13px}
-.loop-check>div{margin-right:auto;display:flex;flex-wrap:wrap;gap:4px 12px}
+.loop-check>div{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+.loop-check>div:first-child{margin-right:auto}
+.loop-edit{min-height:44px;gap:4px;color:inherit}
+.loop-edit:hover{text-decoration:underline}
 .loop-replay{min-height:44px;gap:5px;border-radius:10px;color:inherit;background:white;border:1px solid #e9c893;padding:0 10px;font-variant-numeric:tabular-nums}
 .loop-replay:hover{border-color:currentColor}
 @media(max-width:1120px){
