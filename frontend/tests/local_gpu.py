@@ -14,6 +14,8 @@ from uuid import uuid4
 from playwright.sync_api import Error as PlaywrightError, sync_playwright, expect
 
 BACKEND = Path(__file__).resolve().parents[2] / "backend"
+LOCAL_CHROME = ["--mute-audio", "--disable-background-networking", "--disable-component-update",
+                "--proxy-server=http://127.0.0.1:1", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
 HOME = Path(os.getenv("MANAI_COMFYUI", r"D:\ComfyUIV9.5-AiDrawing\ComfyUIV9.5\ComfyUI-V9.5"))
 ROOT = BACKEND / "runs" / ("p0-" + time.strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:6])
 
@@ -83,10 +85,7 @@ def run():
     seen = set()
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(channel="chrome",args=[
-                "--mute-audio","--disable-background-networking","--disable-component-update",
-                "--proxy-server=http://127.0.0.1:1","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
-            ])
+            browser = pw.chromium.launch(channel="chrome", args=LOCAL_CHROME)
             page = browser.new_page(viewport={"width":1440,"height":960})
             page.context.route("**/*", lambda route: route.continue_()
                                if route.request.url.startswith(url+"/") else route.abort())

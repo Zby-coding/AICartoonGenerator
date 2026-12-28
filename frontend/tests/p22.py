@@ -9,12 +9,13 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
-from local_gpu import BACKEND, button, loopback_only, start, stop
+from local_gpu import BACKEND, LOCAL_CHROME, button, loopback_only, start, stop
 
 sys.path.insert(0, str(BACKEND))
 from manai.pipeline import read, save
 from accept_media import check_pictures, inspect_export
-from p22_evidence import digest, verify
+from manai.metrics import checksum
+from p22_evidence import verify
 
 
 def wait_for(page, ready, timeout):
@@ -74,13 +75,13 @@ def generate(page, root, ratio):
     wait_for(page, page.get_by_text(re.compile(f"{count} 镜动态 /")).is_visible, 10800)
     checkpoint("wan")
     if square:
-        before = {p: digest(p) for p in root.glob("*/result.*")}
+        before = {p: checksum(p) for p in root.glob("*/result.*")}
         click("高质量")
         click("重做本镜视频")
         expect(button(page, "停止队列")).to_be_visible()
         checkpoint("redo")
         wait_for(page, lambda: page.locator(".version-list>div").count() == 2, 10800)
-        assert all(digest(p) == value for p, value in before.items()), "redo changed existing media"
+        assert all(checksum(p) == value for p, value in before.items()), "redo changed existing media"
         expect(page.locator(".motion-tag")).to_have_text("已采用 V1")
         click("对比")
         click("同步重播")
@@ -128,15 +129,14 @@ def export(page, root, ratio):
     assert shots[0]["tail"] == ("loop" if ratio == 2 else "hold")
     models = [read(root/s["clip"]/"job.json")["request"]["model"] if s.get("clip") else None for s in shots]
     assert models == (["h3", "wan"] if ratio == 2 else ["wan", None]), models
-    return dict(ratio=ratio, models=models, sha256=digest(path), **inspect_export(path, shots, ratio),
+    return dict(ratio=ratio, models=models, sha256=checksum(path), **inspect_export(path, shots, ratio),
                 max_picture_error=check_pictures(path, shots, ratio))
 
 
 def exercise(url, root):
     results = []
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel="chrome", args=["--mute-audio", "--disable-background-networking",
-            "--proxy-server=http://127.0.0.1:1", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+        browser = pw.chromium.launch(channel="chrome", args=LOCAL_CHROME)
         for ratio in (2, 1):
             state = root/f"{ratio}.json"
             saved = read(state) if state.exists() else None

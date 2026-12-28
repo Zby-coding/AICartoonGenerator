@@ -14,6 +14,7 @@ import psutil
 from playwright.sync_api import expect, sync_playwright
 
 from accept_media import check_pictures, inspect_export, inspect_source
+from local_gpu import LOCAL_CHROME
 from p22_batch import local_worker, loopback_only
 from p22_catalog import batch_path, checksum, evidence, load_job, read, studio_project
 from p22_episode import copy_episode, verify_copies
@@ -89,8 +90,7 @@ def watch(page, n, uid, status, *, sampling=False, timeout=30):
 
 def open_project(pw, profile, url, posts, errors, original=None):
     browser = pw.chromium.launch_persistent_context(profile, channel="chrome", viewport=dict(width=1440,height=960),
-        args=["--mute-audio","--disable-gpu","--disable-background-networking",
-              "--proxy-server=http://127.0.0.1:1","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+        args=[*LOCAL_CHROME, "--disable-gpu"])
     page = browser.pages[0]
     page.set_default_timeout(15000)
     page.on("pageerror", lambda exc: errors.append(str(exc)))

@@ -1,5 +1,4 @@
 """Correlate saved queue jobs, worker reports, adopted takes and decoded video."""
-import hashlib
 
 import av
 import numpy as np
@@ -7,11 +6,8 @@ import numpy as np
 from manai.local_images import SIZES, video_steps
 from manai.local_video import canvas
 from manai.media import check_png
+from manai.metrics import checksum
 from manai.pipeline import read
-
-
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def check_take(directory, job, report, *, allow_draft=False):
@@ -84,7 +80,7 @@ def verify(root, results):
             item.update(style=req["style"], gpu=job["gpu"])
             if kind == "board":
                 item.update(reference=req["reference"], ratio=req["ratio"])
-        jobs[key] = dict(item, sha256=digest(file))
+        jobs[key] = dict(item, sha256=checksum(file))
 
     assert len(jobs) == 14, "expected two characters, four boards, four drafts and four clips"
     assert [r["ratio"] for r in results] == [2, 1]

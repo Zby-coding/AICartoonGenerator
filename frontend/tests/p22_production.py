@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import av
 
+from p22_batch import output_file
 from p22_catalog import BACKEND, Batch, batch_path, checksum, evidence, load_job, read, review_dir, studio_project
 from p22_evidence import check_take
 from p22_performance import diagnose
@@ -202,7 +203,7 @@ def check_adoptions(batch):
 def check_design_asset(root, job, ratio):
     uid, kind = job["id"], job["kind"]
     worker = read(evidence(root, uid+"/report.json"))
-    filename = uid+("/motion.txt" if kind == "motion" else "/result.png")
+    filename = output_file(kind, uid)
     path = evidence(root, filename)
     if checksum(path) != job["sha256"]:
         raise ValueError(f"{uid} 素材校验值不符")

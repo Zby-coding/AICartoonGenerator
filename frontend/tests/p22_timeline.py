@@ -7,6 +7,7 @@ from uuid import uuid4
 from playwright.sync_api import expect, sync_playwright
 
 from accept_media import check_pictures, inspect_export
+from local_gpu import LOCAL_CHROME
 from p22_batch import local_worker, loopback_only
 from p22_catalog import batch_path, checksum, evidence, read, review_dir
 from p22_episode import copy_episode, verify_copies
@@ -122,7 +123,7 @@ def run(source):
     posts = []
     with local_worker(root) as (_, url), sync_playwright() as pw:
         state["origins"][0]["origin"] = url
-        browser = pw.chromium.launch(channel="chrome", args=["--mute-audio","--disable-background-networking","--disable-gpu"])
+        browser = pw.chromium.launch(channel="chrome", args=[*LOCAL_CHROME, "--disable-gpu"])
         page = browser.new_page(storage_state=state, viewport=dict(width=1440,height=960))
         page.on("request", lambda req: posts.append(req.url) if req.method == "POST" else None)
         page.goto(url+"/#studio")

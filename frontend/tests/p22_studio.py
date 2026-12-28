@@ -11,7 +11,8 @@ from playwright.sync_api import expect, sync_playwright
 
 from accept_media import inspect_source
 from p22 import button, wait_for, inspect_export
-from p22_batch import BACKEND, RATIOS, checksum, exclusive, local_worker, loopback_only, plan, read, save
+from local_gpu import LOCAL_CHROME
+from p22_batch import BACKEND, RATIOS, checksum, exclusive, local_worker, loopback_only, output_file, plan, read, save
 from p22_performance import diagnose
 from p22_catalog import evidence, identifier, load_job, studio_project
 
@@ -333,9 +334,7 @@ def collect(root, report):
         if attempts and (kind == "character" or number) and (
                 kind != "video" or any(r["request"]["model"] == req["model"] for r in attempts)):
             report["duplicates"].append(job["id"])
-        name = {"motion":"motion.txt", "video":"result.mp4"}.get(kind, "result.png")
-        path = root/job["id"]/name
-        item = dict(id=job["id"], request=req, status=job["status"], file=job["id"]+"/"+name)
+        item = dict(id=job["id"], request=req, status=job["status"], file=output_file(kind, job["id"]))
         if job.get("sha256"):
             item["sha256"] = job["sha256"]
         if kind == "video" and attempts and req["model"] != attempts[0]["request"]["model"]:
@@ -369,7 +368,7 @@ def reopen(root, config, *, prepared="acceptance.json", videos=()):
         for item in items:
             kind, uid = item["request"]["kind"], item["id"]
             job = load_job(root, uid, kind)
-            path = uid + ("/motion.txt" if kind == "motion" else "/result.png")
+            path = output_file(kind, uid)
             if (kind not in ("character", "board", "motion") or uid in ids or item["file"] != path
                     or item["request"] != job["request"] or job["sha256"] != item["sha256"]
                     or checksum(evidence(root, path)) != item["sha256"]):
@@ -487,8 +486,7 @@ def drive(root, report, service, prepare, state):
     try:
         with service(root) as endpoint, sync_playwright() as pw:
             worker, url = (None, endpoint) if isinstance(endpoint, str) else endpoint
-            browser = pw.chromium.launch(channel="chrome", args=["--mute-audio", "--disable-background-networking",
-                "--proxy-server=http://127.0.0.1:1", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+            browser = pw.chromium.launch(channel="chrome", args=LOCAL_CHROME)
             if state:
                 state["origins"][0]["origin"] = url
             page = browser.new_page(viewport=dict(width=1440, height=960), storage_state=state)
