@@ -35,7 +35,7 @@ def adopted(batch, number):
     return item["request"]
 
 
-def compare(batch, edition):
+def compare(batch, edition, *, standard=True):
     numbers, cut = edition["numbers"], edition["cut"]
     legacy = legacy_adoptions(batch, edition["ratio"]) if batch.legacy else None
     preview = batch.data.get("preview")
@@ -57,10 +57,17 @@ def compare(batch, edition):
                 raise ValueError("采用版本与导出不符")
             if not batch.legacy and not batch.studio and selection != shot:
                 raise ValueError("采用的剪辑参数与导出不符")
+            if standard and batch.studio:
+                if shot["seconds"] != 5 or shot.get("offset", 0) != 0 or not clip:
+                    raise ValueError("标准版须从原片开头播放完整 5 秒")
+                if shot["caption"] != batch.config["shots"][number-1].get("caption", ""):
+                    raise ValueError("标准版字幕与剧本不符")
             if preview is not None:
                 seen = preview[pos]
                 if (seen["number"], seen.get("clip"), seen["caption"]) != (number, clip, shot["caption"]):
                     raise ValueError("预览顺序、采用版本或字幕与导出不符")
+                if standard and batch.studio and not 5*pos <= seen["position"] < 5*(pos+1):
+                    raise ValueError("预览时间不在对应镜头内")
             board = batch.board(number, shot["board"])
             if board["request"]["ratio"] != edition["ratio"]:
                 raise ValueError("画幅与分镜不符")
@@ -92,7 +99,7 @@ def audit(root, *, standard=True):
     for edition in batch.editions:
         ratio, numbers = edition["ratio"], edition["numbers"]
         try:
-            compare(batch, edition)
+            compare(batch, edition, standard=strict)
             for pos, n in enumerate(numbers):
                 for item in batch.versions(edition, pos):
                     uid = item["id"]

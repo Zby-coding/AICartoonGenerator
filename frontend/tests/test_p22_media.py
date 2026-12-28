@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 from test_p22_batch import Renderer, host, create, execute
-from p22_media import audit
+from p22_catalog import Batch
+from p22_media import MediaError, audit, compare
 
 
 class MediaBatchTests(unittest.TestCase):
@@ -42,6 +43,27 @@ class MediaBatchTests(unittest.TestCase):
             self.assertIn("采用", report["errors"][0]["reason"])
         finally:
             manifest.write_bytes(original)
+
+    def test_standard_studio_requires_five_seconds_and_preview_within_each_shot(self):
+        batch = Batch(self.root)
+        edition, = batch.editions
+        cut = edition["cut"]
+        batch.studio = True
+        batch.data.update(cut=cut, versions={}, shots={}, preview=[])
+        for i, (number, shot) in enumerate(zip(edition["numbers"], cut["shots"])):
+            batch.data["versions"][str(number)] = [1]
+            batch.data["shots"][str(number)] = dict(board=shot["board"], takes=[shot["clip"]])
+            batch.data["preview"].append(dict(number=number, clip=shot["clip"],
+                                              caption=shot["caption"], position=5*i+.2))
+        compare(batch, edition)
+        a, b = cut["shots"]
+        a["seconds"], b["seconds"] = 4, 6
+        with self.assertRaisesRegex(MediaError, "5 秒"):
+            compare(batch, edition)
+        a["seconds"], b["seconds"] = 5, 5
+        batch.data["preview"][1]["position"] = 4.9
+        with self.assertRaisesRegex(MediaError, "预览时间"):
+            compare(batch, edition)
 
     def test_legacy_snapshot_can_disprove_exported_version(self):
         with tempfile.TemporaryDirectory() as tmp:
