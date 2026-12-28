@@ -156,9 +156,12 @@ class Handler(BaseHTTPRequestHandler):
             html = (DIST / "index.html").read_text(encoding="utf-8")
             html = html.replace("</head>", '<meta name="manai-local" content="images"></head>')
             return self.reply(html.encode(), mime="text/html; charset=utf-8")
-        elif path in self.server.assets:
-            asset = self.server.assets[path]
-            return self.reply(asset.read_bytes(), mime=TYPES[asset.suffix])
+        elif path.startswith("/assets/"):
+            # A rebuild can replace the hashed bundle during a long render.
+            for asset in (DIST / "assets").glob("*"):
+                if (path == "/assets/"+asset.name and asset.suffix in TYPES
+                        and asset.is_file() and not asset.is_symlink()):
+                    return self.reply(asset.read_bytes(), mime=TYPES[asset.suffix])
         self.reply({"error":"任务或资源不存在"}, 404)
 
     def do_GET(self):
@@ -182,7 +185,6 @@ def create_server(root, port):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     try:
         server.origin = f"http://127.0.0.1:{server.server_port}"
-        server.assets = {"/assets/"+p.name:p for p in (DIST/"assets").glob("*") if p.suffix in TYPES}
         server.jobs = ImageQueue(root)
         server.export_slot = threading.Lock()
         return server
