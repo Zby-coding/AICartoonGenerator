@@ -4,7 +4,7 @@ import hashlib
 import av
 import numpy as np
 
-from manai.local_images import SIZES
+from manai.local_images import SIZES, video_steps
 from manai.local_video import canvas
 from manai.media import check_png
 from manai.pipeline import read
@@ -14,9 +14,12 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def check_take(directory, job, report):
+def check_take(directory, job, report, *, allow_draft=False):
     req = job["request"]
     model = req["model"]
+    if req.get("profile") == "draft" and (not allow_draft or model != "wan"):
+        raise ValueError("极速试片不能计入正式原片")
+    steps = video_steps(req)
     if report.get("status") != "success" or report.get("model") != model:
         raise ValueError(f"{job['id']} 缺少成功推理报告，预检不算出片")
     if model == "h3":
@@ -29,11 +32,11 @@ def check_take(directory, job, report):
         settings = report["settings"]
         record = report["stages"]["video"]
         assert record["status"] == "success" and "execution_success" in record["events"]
-        assert record["sampling"] == {"step":20, "total":20}
+        assert record["sampling"] == {"step":steps, "total":steps}
         assert (settings["seed"] + 2) % 2**63 == job["seed"] and settings["motion"] == req["motion"]
         peak = record["after"]
-    assert settings["source_run"] == req["board"] and settings["steps"] == 20
-    size = canvas(directory.parent/req["board"], model)
+    assert settings["source_run"] == req["board"] and settings["steps"] == steps
+    size = canvas(directory.parent/req["board"], req.get("profile", model))
     media = record["media"]
     assert (media["width"], media["height"]) == size
     assert media["distinct_previews"] >= 3 and media["max_luma_difference"] >= .5

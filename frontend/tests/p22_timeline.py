@@ -1,7 +1,6 @@
 """P2.2 §7.3. Work only on copies of an audited six-shot studio project."""
 import argparse
 from copy import deepcopy
-import shutil
 import sys
 from uuid import uuid4
 
@@ -9,8 +8,8 @@ from playwright.sync_api import expect, sync_playwright
 
 from accept_media import check_pictures, inspect_export
 from p22_batch import local_worker, loopback_only
-from p22_catalog import Batch, batch_path, checksum, evidence, identifier, read, review_dir
-from p22_production import audit_production
+from p22_catalog import batch_path, checksum, evidence, read, review_dir
+from p22_episode import copy_episode, verify_copies
 from p22_studio import button, download_cut, project
 from manai.pipeline import save
 
@@ -115,29 +114,11 @@ def edit(page, root, original, alternate):
 
 
 def run(source):
-    batch = Batch(source)
-    production = "A01" if batch.config["style"] == "film" else "A02"
-    verified = audit_production(source, batch.config, production=production)
-    if verified["status"] != "passed":
-        raise ValueError(verified["errors"])
+    root = review_dir(source)/("timeline-"+uuid4().hex)
+    batch, fingerprints = copy_episode(source, root)
     original = batch.data["cut"]
     alternate = batch.data["shots"]["5"]["takes"][1]
     state = read(evidence(source, "adopted-state.json"))
-    root = review_dir(source)/("timeline-"+uuid4().hex)
-    root.mkdir()
-    print(root, flush=True)
-    fingerprints = {"movie.mp4":checksum(source/"movie.mp4")}
-    for key, items in batch.data["attempts"].items():
-        if key == "export":
-            continue
-        for row in items:
-            uid = identifier(row["id"])
-            folder = root/uid
-            folder.mkdir()
-            for name in (uid+"/job.json", row["file"]):
-                path = evidence(source, name)
-                shutil.copy2(path, folder/path.name)
-            fingerprints[row["file"]] = row["sha256"]
     posts = []
     with local_worker(root) as (_, url), sync_playwright() as pw:
         state["origins"][0]["origin"] = url
@@ -149,9 +130,7 @@ def run(source):
         browser.close()
     if posts != [url+"/api/export"]*2:
         raise ValueError("出现非预期提交")
-    for name, digest in fingerprints.items():
-        if checksum(source/name) != digest or name != "movie.mp4" and checksum(root/name) != digest:
-            raise ValueError(f"原素材改变 {name}")
+    verify_copies(source, root, fingerprints)
     save(root/"timeline-report.json", dict(batch=source.name, status="passed", sources=fingerprints,
          loop_frame=456, hold_frame=312, **results))
 

@@ -199,6 +199,25 @@ def check_adoptions(batch):
     return project["character"]["id"]
 
 
+def check_design_asset(root, job, ratio):
+    uid, kind = job["id"], job["kind"]
+    worker = read(evidence(root, uid+"/report.json"))
+    filename = uid+("/motion.txt" if kind == "motion" else "/result.png")
+    path = evidence(root, filename)
+    if checksum(path) != job["sha256"]:
+        raise ValueError(f"{uid} 素材校验值不符")
+    if kind == "motion":
+        if worker["phase"] != "draft" or path.read_text("utf8") != job["description"]:
+            raise ValueError(f"{uid} 动作草稿来源不符")
+    else:
+        stage = worker["stages"][kind]
+        if (stage["pid"] != job["pid"] or "execution_success" not in stage["events"]
+                or stage["sampling"] != dict(step=4, total=4) or not job["gpu"]):
+            raise ValueError(f"{uid} 缺少真实采样证据")
+        check_png(path, *((640,640) if kind == "character" else SIZES[ratio]))
+    return filename
+
+
 def check_design(batch, portrait):
     config = batch.config
     ratio = batch.editions[0]["ratio"]
@@ -207,21 +226,10 @@ def check_design(batch, portrait):
         item = batch.last(key)
         uid = item["id"]
         job = load_job(batch.root, uid, kind)
-        worker = read(evidence(batch.root, uid+"/report.json"))
-        filename = uid+("/motion.txt" if kind == "motion" else "/result.png")
-        path = evidence(batch.root, filename)
+        filename = check_design_asset(batch.root, job, ratio)
         if (item["request"] != job["request"] or item["file"] != filename
-                or item["sha256"] != job["sha256"] or checksum(path) != job["sha256"]):
+                or item["sha256"] != job["sha256"]):
             raise ValueError(f"{key} 原始记录或文件不符")
-        if kind == "motion":
-            if worker["phase"] != "draft" or path.read_text("utf8") != job["description"]:
-                raise ValueError(f"{key} 动作草稿来源不符")
-        else:
-            stage = worker["stages"][kind]
-            if (stage["pid"] != job["pid"] or "execution_success" not in stage["events"]
-                    or stage["sampling"] != dict(step=4, total=4) or not job["gpu"]):
-                raise ValueError(f"{key} 缺少真实采样证据")
-            check_png(path, *((640,640) if kind == "character" else SIZES[ratio]))
         return job
 
     role = verify("character", "character")["request"]

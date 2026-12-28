@@ -15,6 +15,7 @@
     "audit:a04": "python -B -u -X utf8 tests/p22_production.py --production A04",
     "media:p22": "python -B -u -X utf8 tests/p22_media.py",
     "timeline:p22": "python -B -u -X utf8 tests/p22_timeline.py",
+    "recovery:p22": "npm run build && python -B -u -X utf8 tests/p22_recovery.py",
     "review:p22": "python -B -u -X utf8 tests/p22_review_server.py",
     "test:p22": "python -B -X utf8 -m unittest discover -s tests -p test_p22*.py && python -B -X utf8 tests/accept_media.test.py && python -B -X utf8 tests/p22_smoke.py"
   },

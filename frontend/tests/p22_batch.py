@@ -230,8 +230,8 @@ def local_service(root):
 
 
 @contextmanager
-def local_worker(root):
-    proc, url = start(root=root, batch_worker=True)
+def local_worker(root, port=0):
+    proc, url = start(port, root=root, batch_worker=True)
     try:
         yield proc, url
     except BaseException:
