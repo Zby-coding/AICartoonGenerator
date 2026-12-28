@@ -1,4 +1,4 @@
-"""Correlate a wide studio episode with its local GPU evidence."""
+"""Correlate a studio episode or excerpt with its local GPU evidence."""
 import argparse
 import math
 import re
@@ -15,9 +15,12 @@ from manai.pipeline import save
 from manai.local_images import SIZES
 from manai.media import check_png
 
-EPISODE = [1, 2, 3, 4, 5, 6]
-COMPARISONS = [2, 5]
-WIDE_STYLES = {"A01": "film", "A02": "anime"}
+PRODUCTIONS = {
+    "A01": ("film", "16:9", [1,2,3,4,5,6], [2,5]),
+    "A02": ("anime", "16:9", [1,2,3,4,5,6], [2,5]),
+    "A03": ("film", "9:16", [4,5], [5]),
+    "A04": ("anime", "1:1", [2,3], [2]),
+}
 SPEC_PATH = BACKEND.parent/"asset/docs/04-规格与任务/P2.2-SPEC.md"
 
 
@@ -43,10 +46,11 @@ def check_plan(batch, config, production):
         raise ValueError(f"{production} 仅接受本批生产工作台任务")
     if config != batch.config:
         raise ValueError("工作台批次与指定的原始输入不符")
-    if (config["style"] != WIDE_STYLES[production] or config["ratio"] != "16:9" or config["model"] != "wan"
-            or config["select"] != EPISODE or sorted(config["compare"]) != COMPARISONS
+    style, ratio, numbers, comparisons = PRODUCTIONS[production]
+    if (config["style"] != style or config["ratio"] != ratio or config["model"] != "wan"
+            or config["select"] != numbers or sorted(config["compare"]) != comparisons
             or len(config["shots"]) != 6 or any(s.get("model", "wan") != "wan" for s in config["shots"])):
-        raise ValueError(f"与 {production} 画风、横屏六镜和对照镜头矩阵不符")
+        raise ValueError(f"与 {production} 画风、画幅和对照镜头矩阵不符")
     # Read the agreed synopsis from the frozen specification, never from a bundled input file.
     spec = SPEC_PATH.read_text("utf8")
     synopsis = spec.partition("### 4.2 故事概要")[2].partition("### 4.3")[0].strip()
@@ -57,10 +61,10 @@ def check_plan(batch, config, production):
         raise ValueError("剧本、景别或出镜顺序与定稿不符")
     check_profile(spec, config)
     first, *rest = batch.data["submissions"]
-    if (first["mode"] != "episode" or first["model"] != "wan" or first["shots"] != EPISODE
+    if (first["mode"] != "episode" or first["model"] != "wan" or first["shots"] != numbers
             or any(group["model"] != "h3" for group in rest)
-            or sorted(n for group in rest for n in group["shots"]) != COMPARISONS):
-        raise ValueError("需要一次整集 Wan 提交并补充指定的两个 H3 对照")
+            or sorted(n for group in rest for n in group["shots"]) != comparisons):
+        raise ValueError("需要一次整集 Wan 提交并补充指定的 H3 对照")
 
 
 def check_queue(batch, queue):
@@ -69,13 +73,16 @@ def check_queue(batch, queue):
     if (len(expected) != len(set(expected)) or
             set(expected) != {p.parent.name for p in batch.root.glob("*/job.json")}):
         raise ValueError("存在重复、缺失或未关联的任务")
-    for pos, number in enumerate(EPISODE):
+    numbers, comparisons = batch.config["select"], batch.config["compare"]
+    for pos, number in enumerate(numbers):
         items = batch.versions(batch.editions[0], pos)
-        models = ["wan", "h3"] if number in COMPARISONS else ["wan"]
+        models = ["wan", "h3"] if number in comparisons else ["wan"]
         if [item["request"]["model"] for item in items] != models:
             raise ValueError(f"{number} 原片重复、缺失或模型不符")
         for item in items:
             job = batch.take(item)
+            if "profile" in job["request"]:
+                raise ValueError(f"{number} 试片不能计入正式原片")
             source = batch.data["shots"][str(number)]
             if job["request"]["board"] != source["board"] or job["request"]["motion"] != source["motion"]:
                 raise ValueError(f"{number} 原片与本镜首帧或动作不符")
@@ -84,10 +91,11 @@ def check_queue(batch, queue):
                 raise ValueError(f"{job['id']} 任务计时无效")
             queue.append(dict(id=job["id"], number=number, model=job["request"]["model"], pid=job["pid"],
                               created=created, started=created+waited, ended=created+waited+duration))
-    # The studio submits six requests concurrently. Arrival order can differ from shot order.
+    # The studio submits the first group concurrently. Arrival order can differ from shot order.
     queue.sort(key=lambda r: r["started"])
-    if ([r["model"] for r in queue] != ["wan"]*6+["h3"]*2 or len({r["pid"] for r in queue[:6]}) != 1
-            or max(r["created"] for r in queue[:6]) >= queue[0]["ended"]):
+    first = queue[:len(numbers)]
+    if ([r["model"] for r in queue] != ["wan"]*len(numbers)+["h3"]*len(comparisons)
+            or len({r["pid"] for r in first}) != 1 or max(r["created"] for r in first) >= queue[0]["ended"]):
         raise ValueError("未在同一服务连续生成整集 Wan 后再生成 H3")
     boundaries = set()
     for recovery in batch.data.get("recoveries", []):
@@ -119,7 +127,7 @@ def check_style_switches(batch, project):
         restored = studio_project(read(evidence(batch.root, f"{phase}-state.json")))
         for snapshot in (before, other, restored):
             if (any(snapshot[k] != project[k] for k in shared)
-                    or len(snapshot["shots"]) != len(EPISODE)):
+                    or len(snapshot["shots"]) != len(project["shots"])):
                 raise ValueError(f"{phase} 切换画风时剧情、角色或镜数改变")
         if (before["type"] != project["type"] or restored["type"] != project["type"]
                 or other["type"] != 1-project["type"] or other.get("character")
@@ -142,23 +150,26 @@ def check_style_switches(batch, project):
 
 def check_adoptions(batch):
     data, config = batch.data, batch.config
-    baseline = [data["shots"][str(n)]["takes"][0] for n in EPISODE]
+    numbers = config["select"]
+    baseline = [data["shots"][str(n)]["takes"][0] for n in numbers]
     expected = []
-    for n in COMPARISONS:
+    for pos, n in enumerate(numbers):
+        if n not in config["compare"]:
+            continue
         for version in (2, 1):
             selected = baseline.copy()
-            selected[n-1] = data["shots"][str(n)]["takes"][version-1]
+            selected[pos] = data["shots"][str(n)]["takes"][version-1]
             expected.append(dict(number=n, version=version, selected=selected))
     if data["adoptions"] != expected:
         raise ValueError("切换、回退未完成或误改其他镜头")
 
     project = studio_project(read(evidence(batch.root, "adopted.json")))
     if (project["engine"] != 2 or project["type"] != int(config["style"] == "anime")
-            or project["ratio"] != 0 or len(project["shots"]) != 6
+            or project["ratio"] != batch.editions[0]["ratio"] or len(project["shots"]) != len(numbers)
             or project["idea"] != config["story"] or project["title"] != config["title"]
             or project["role"]+"，"+project["look"] != config["character"]):
         raise ValueError("工作台项目与指定剧本或角色不符")
-    for n, shot in enumerate(project["shots"], 1):
+    for n, shot, current in zip(numbers, project["shots"], baseline):
         source = config["shots"][n-1]
         record = data["shots"][str(n)]
         cut = shot["cut"]
@@ -166,20 +177,20 @@ def check_adoptions(batch):
                 or shot["prompt"] != source["prompt"] or shot["job"]["id"] != record["board"]
                 or cut["motion"].strip() != record["motion"]):
             raise ValueError(f"{n} 镜头设定、首帧或动作与快照不符")
-        if (data["versions"][str(n)] != ([1,2,1] if n in COMPARISONS else [1])
-                or cut["selected"] != baseline[n-1] or [t["id"] for t in cut["takes"]] != record["takes"]
+        if (data["versions"][str(n)] != ([1,2,1] if n in config["compare"] else [1])
+                or cut["selected"] != current or [t["id"] for t in cut["takes"]] != record["takes"]
                 or any(t["board"] != record["board"] or t["motion"] != record["motion"]
                        or t["version"] != v or t["model"] != ("wan" if v == 1 else "h3")
                        for v, t in enumerate(cut["takes"], 1))):
             raise ValueError(f"{n} 回退后原版本丢失或采用版本错误")
-    # Both models have completed before the four choices. Only cut.selected may change.
+    # Both models have completed before adoption. Only cut.selected may change.
     identity = ("engine", "type", "ratio", "idea", "title", "role", "look", "character")
     for change in expected:
         name = f"adopt-{change['number']}-v{change['version']}.json"
         snapshot = studio_project(read(evidence(batch.root, name)))
         if snapshot.get("otherCharacter") or any(snapshot.get(k) != project[k] for k in identity):
             raise ValueError(f"{name} 项目或定妆照改变")
-        if len(snapshot["shots"]) != len(EPISODE):
+        if len(snapshot["shots"]) != len(numbers):
             raise ValueError(f"{name} 镜头数量改变")
         for n, (original, selected) in enumerate(zip(project["shots"], change["selected"]), 1):
             if snapshot["shots"][n-1] != dict(original, cut=dict(original["cut"], selected=selected)):
@@ -190,6 +201,7 @@ def check_adoptions(batch):
 
 def check_design(batch, portrait):
     config = batch.config
+    ratio = batch.editions[0]["ratio"]
 
     def verify(key, kind):
         item = batch.last(key)
@@ -209,25 +221,27 @@ def check_design(batch, portrait):
             if (stage["pid"] != job["pid"] or "execution_success" not in stage["events"]
                     or stage["sampling"] != dict(step=4, total=4) or not job["gpu"]):
                 raise ValueError(f"{key} 缺少真实采样证据")
-            check_png(path, *((640,640) if kind == "character" else SIZES[0]))
+            check_png(path, *((640,640) if kind == "character" else SIZES[ratio]))
         return job
 
     role = verify("character", "character")["request"]
     if role["id"] != portrait or role["style"] != config["style"] or role["character"] != config["character"]:
         raise ValueError("定妆照与工作台不符")
-    for n in EPISODE:
+    for n in config["select"]:
         shot = batch.data["shots"][str(n)]
         board = verify(f"{n}.board", "board")["request"]
         expected = config["shots"][n-1]
         needs_actor = expected["cue"]["presence"] in ("actor", "back")
-        if (board["id"] != shot["board"] or board["ratio"] != 0 or board["style"] != config["style"]
+        if (board["id"] != shot["board"] or board["ratio"] != ratio or board["style"] != config["style"]
                 or board["character"] != config["character"] or board["cue"] != expected["cue"]
                 or board.get("reference") != (portrait if needs_actor else None)
                 or not board["prompt"].startswith(config["framing"][n-1]+"，")
                 or not board["prompt"].endswith("。"+expected["prompt"])):
             raise ValueError(f"{n} 分镜任务、定妆照或剧情不符")
-        if n in (4, 5) and board.get("visual") != batch.data["shots"]["3"]["board"]:
-            raise ValueError(f"{n} 道具参考未使用第 03 镜分镜")
+        if n in (4, 5):
+            reference = batch.data["shots"]["3"]["board"] if 3 in config["select"] else None
+            if board.get("visual") != reference:
+                raise ValueError(f"{n} 道具参考与本批第 03 镜分镜不符")
         job = verify(f"{n}.motion", "motion")
         draft = job["description"].strip()
         if (job["request"]["board"] != shot["board"] or job["request"]["seconds"] != 5
@@ -249,8 +263,8 @@ def check_performance(batch, performance):
             or any(row["error"] or row["status"] != "success" for row in performance["tasks"])):
         raise ValueError("存在异常中断、失败、重复、显存溢出或素材损坏，详见 performance.json")
     rows = [row for row in performance["tasks"] if row["stage"] == "video"]
-    if len(rows) != 8:
-        raise ValueError("视频任务超过或不足 8 条")
+    if len(rows) != len(batch.config["select"]) + len(batch.config["compare"]):
+        raise ValueError("视频任务数量与生产矩阵不符")
     for row in rows:
         if (not row["peak_gpu_mib"] or row["min_available_mib"] is None or not row["disk_bytes"]
                 or row["retry"] or row["over_target"] and not row["analysis"]):
@@ -287,7 +301,7 @@ def check_video(batch, entry):
 def check_comparisons(batch, takes):
     review = Review(batch.root)
     pairs = [pair for shot in review.shots for pair in shot["pairs"]]
-    if len(pairs) != 2 or not all(pair["valid"] for pair in pairs):
+    if len(pairs) != len(batch.config["compare"]) or not all(pair["valid"] for pair in pairs):
         raise ValueError(f"双模型对照不符 {pairs}")
     for take in takes:
         clip = review.clips[take["id"]]
@@ -313,7 +327,7 @@ def audit_production(root, config, *, production="A01"):
         check_design(batch, report["character"])
         check_performance(batch, report["performance"])
         takes = [check_video(batch, entry) for entry in report["queue"]]
-        if len({take["sha256"] for take in takes}) != 8:
+        if len({take["sha256"] for take in takes}) != len(takes):
             raise ValueError("多条原片复用相同文件")
         report["pairs"] = check_comparisons(batch, takes)
         report.update(status="passed", takes=takes, adoptions=batch.data["adoptions"],
@@ -329,7 +343,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--batch", required=True)
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--production", choices=WIDE_STYLES, default="A01")
+    parser.add_argument("--production", choices=PRODUCTIONS, default="A01")
     args = parser.parse_args()
     root = batch_path(args.batch)
     result = audit_production(root, read(args.config), production=args.production)

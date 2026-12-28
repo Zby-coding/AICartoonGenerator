@@ -1,4 +1,4 @@
-"""Wide episode evidence checks. Only temporary, synthetic data, no model calls."""
+"""Production evidence checks. Only temporary, synthetic data, no model calls."""
 import json
 from pathlib import Path
 import tempfile
@@ -74,12 +74,54 @@ class ProductionTests(unittest.TestCase):
         save(self.root/"acceptance.json", self.data)
         self.assertIn("整集", audit_production(self.root, self.config)["errors"][0])
 
+    def test_draft_request_never_counts_as_a_production_take(self):
+        self.queue()
+        attempt = self.data["attempts"]["2.video"][0]
+        attempt["request"]["profile"] = "draft"
+        path = self.root/attempt["id"]/"job.json"
+        save(path, dict(read(path), request=attempt["request"]))
+        save(self.root/"acceptance.json", self.data)
+        result = audit_production(self.root, self.config)
+        self.assertIn("试片", result["errors"][0])
+        self.assertEqual(result["counts"], {"wan":0, "h3":0})
+
+    def test_portrait_preserves_original_shot_numbers_through_rollback(self):
+        self.config.update(ratio="9:16", select=[4,5], compare=[5])
+        self.data["submissions"] = [dict(mode="episode", model="wan", shots=[4,5]),
+                                    dict(mode="single", model="h3", shots=[5])]
+        self.performance()
+        result = audit_production(self.root, self.config, production="A03")
+        self.assertEqual([row["number"] for row in result["queue"]], [4,5,5], result["errors"])
+        self.assertIn("预检", result["errors"][0])
+        self.assertEqual(result["counts"], {"wan":0, "h3":0})
+
+    def test_square_anime_requires_native_boards_and_h3_on_original_shot_two(self):
+        self.config.update(style="anime", ratio="1:1", select=[2,3], compare=[2])
+        self.data["submissions"] = [dict(mode="episode", model="wan", shots=[2,3]),
+                                    dict(mode="single", model="h3", shots=[2])]
+        self.performance()
+        result = audit_production(self.root, self.config, production="A04")
+        self.assertEqual([row["number"] for row in result["queue"]], [2,3,2], result["errors"])
+        self.assertIn("预检", result["errors"][0])
+        self.data["submissions"][1]["shots"] = [3]
+        save(self.root/"acceptance.json", self.data)
+        self.assertIn("H3", audit_production(self.root, self.config, production="A04")["errors"][0])
+        self.data["submissions"][1]["shots"] = [2]
+        board = self.data["attempts"]["3.board"][0]
+        board["request"]["ratio"] = 0
+        path = self.root/board["id"]/"job.json"
+        save(path, dict(read(path), request=board["request"]))
+        save(self.root/"acceptance.json", self.data)
+        self.assertIn("分镜任务", audit_production(self.root, self.config, production="A04")["errors"][0])
+
     def queue(self):
-        for index, n in enumerate([2,1,3,5,4,6,2,5]):
+        selected = self.config["select"]
+        arrival = [2,1,3,5,4,6] if len(selected) == 6 else selected
+        for index, n in enumerate(arrival + self.config["compare"]):
             uid = f"{index+100:032x}"
-            model = "wan" if index < 6 else "h3"
+            model = "wan" if index < len(selected) else "h3"
             req = dict(kind="video", id=uid, board=f"{n:032x}", motion="水面波动", model=model)
-            created = 100+index/10 if index < 6 else 100+index*20
+            created = 100+index/10 if model == "wan" else 100+index*20
             metrics = dict(queue_s=100+index*20-created, peak_gpu_mib=7250, min_available_mib=4080)
             folder = self.root/uid
             folder.mkdir()
@@ -127,25 +169,26 @@ class ProductionTests(unittest.TestCase):
 
     def choices(self):
         self.queue()
-        order = [self.data["shots"][str(n)] for n in range(1,7)]
+        numbers = self.config["select"]
+        order = [self.data["shots"][str(n)] for n in numbers]
         baseline = [s["takes"][0] for s in order]
         changes = self.data["adoptions"] = []
-        for i, shot in enumerate(order, 1):
+        for pos, (i, shot) in enumerate(zip(numbers, order)):
             self.data["versions"][str(i)] = [1]
-            if i in (2,5):
+            if i in self.config["compare"]:
                 for v in (2,1):
                     current = baseline.copy()
-                    current[i-1] = shot["takes"][v-1]
+                    current[pos] = shot["takes"][v-1]
                     changes.append(dict(number=i, version=v, selected=current))
                     self.data["versions"][str(i)].append(v)
         shots = [dict(job=dict(id=s["board"]), cut=dict(selected=s["takes"][0], motion=s["motion"],
                       takes=[dict(id=uid, version=v, model="wan" if v==1 else "h3",
                                   motion=s["motion"], board=s["board"]) for v,uid in enumerate(s["takes"],1)]),
-                      seconds=5, scale=scale, **source)
-                 for s,scale,source in zip(order, self.config["framing"], self.config["shots"])]
+                      seconds=5, scale=self.config["framing"][n-1], **self.config["shots"][n-1])
+                 for s,n in zip(order, numbers)]
         role, look = self.config["character"].split("，", 1)
         project = dict(idea=self.config["story"], title=self.config["title"], role=role, look=look,
-                       type=int(self.config["style"] == "anime"), engine=2, ratio=0, shots=shots, character={"id":"c"*32})
+                       type=int(self.config["style"] == "anime"), engine=2, ratio=self.ratio, shots=shots, character={"id":"c"*32})
         item = dict(name="manai.design.v1", value=json.dumps(dict(current=0, list=[project])))
         save(self.root/"adopted.json", dict(origins=[dict(localStorage=[item])]))
         self.style_snapshots(project)
@@ -260,6 +303,10 @@ class ProductionTests(unittest.TestCase):
         self.remove_comparison_take(self.root/"adopted.json")
         self.assertIn("版本", audit_production(self.root, self.config)["errors"][0])
 
+    @property
+    def ratio(self):
+        return ("16:9", "9:16", "1:1").index(self.config["ratio"])
+
     def design(self):
         self.choices()
         def job(key, request):
@@ -275,7 +322,7 @@ class ProductionTests(unittest.TestCase):
                 worker = dict(phase="draft")
             else:
                 path = folder/"result.png"
-                size = (640,640) if kind=="character" else (1024,576)
+                size = (640,640) if kind=="character" else [(1024,576),(576,1024),(768,768)][self.ratio]
                 Image.new("RGB", size, "teal").save(path)
                 stage = dict(pid=9, events=["execution_start","execution_success"], sampling=dict(step=4,total=4))
                 worker = dict(pid=9, stages={kind:stage})
@@ -288,15 +335,16 @@ class ProductionTests(unittest.TestCase):
         character = self.config["character"]
         style = self.config["style"]
         job("character", dict(kind="character", id="c"*32, style=style, character=character, prompt=character))
-        for n, source in enumerate(self.config["shots"], 1):
+        for n in self.config["select"]:
+            source = self.config["shots"][n-1]
             shot = self.data["shots"][str(n)]
             shot["draft"] = "起风\n水面波动\n浪花拍岸"
             self.config.setdefault("edits", {})[str(n)] = "水面波动"
-            req = dict(id=shot["board"], kind="board", character=character, style=style, ratio=0, cue=source["cue"],
+            req = dict(id=shot["board"], kind="board", character=character, style=style, ratio=self.ratio, cue=source["cue"],
                        prompt=self.config["framing"][n-1]+"，跟随。"+source["prompt"])
             if n in (2,4,5):
                 req["reference"] = "c"*32
-            if n in (4,5):
+            if n in (4,5) and 3 in self.config["select"]:
                 req["visual"] = self.data["shots"]["3"]["board"]
             job(f"{n}.board", req)
             job(f"{n}.motion", dict(kind="motion", id=f"{20+n:032x}", board=shot["board"], seconds=5))
