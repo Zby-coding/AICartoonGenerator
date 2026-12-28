@@ -1,11 +1,24 @@
 import copy
 import unittest
 
-from p22_recovery import check_redo
+from p22_recovery import check_redo, check_restore
 from p22_evidence import check_take
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_refresh_requires_the_same_project_and_monotonic_progress(self):
+        job = dict(id="first", status="running", step=4, total=12)
+        cut = dict(motion="抬头", selected="v1", job=job)
+        before = dict(shots=[dict(cut=cut)])
+        after = copy.deepcopy(before)
+        recovered = after["shots"][0]["cut"]
+        recovered["job"]["step"] = 5
+        check_restore(before, after)
+        for bad in (dict(motion="转身"), dict(selected="v2"), dict(job=dict(job, step=3)),
+                    dict(job=dict(job, total=20)), dict(job=dict(job, id="other"))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_restore(before, dict(shots=[dict(cut={**cut, **bad})]))
+
     def test_drafts_are_never_formal_takes(self):
         draft = dict(request=dict(model="wan", profile="draft"))
         with self.assertRaisesRegex(ValueError, "试片"):

@@ -23,6 +23,19 @@ from p22_studio import button, project
 from manai.pipeline import save
 
 
+def check_restore(before, after):
+    expected = deepcopy(before)
+    cut = expected["shots"][0]["cut"]
+    previous = cut["job"]
+    current = after["shots"][0]["cut"]["job"]
+    if (current["id"] != previous["id"] or current["total"] != previous["total"]
+            or not previous["step"] <= current["step"] <= previous["total"]):
+        raise ValueError("恢复后任务编号或采样进度不符")
+    cut["job"] = current
+    if expected != after:
+        raise ValueError("恢复后项目、草稿或版本发生变化")
+
+
 def check_redo(before, after, number, uid):
     expected = deepcopy(before)
     cut = expected[number-1]["cut"]
@@ -123,18 +136,18 @@ def client(pw, profile, url, posts, errors, original, record):
     if accepted[0]["id"] != first or [p["data"]["id"] for p in posts] != [first, first]:
         raise ValueError("断线后未用原编号恢复")
     record("R03", accepted=accepted[0], reconnected=connected)
+    watch(page, 1, first, "running", sampling=True, timeout=600)
+    original_project = project(page)
     page.reload()
     refreshed = watch(page, 1, first, "running")
     before = project(page)
-    record("R01", before=connected, after=refreshed)
+    check_restore(original_project, before)
+    record("R01", before=original_project["shots"][0]["cut"]["job"], after=refreshed, project=original_project)
     page.context.close()
     page = open_project(pw, profile, url, posts, errors)
     reopened = watch(page, 1, first, "running")
     after = project(page)
-    for snapshot in (before, after):
-        del snapshot["shots"][0]["cut"]["job"]
-    if before != after:
-        raise ValueError("关闭浏览器后项目、草稿或版本发生变化")
+    check_restore(before, after)
     record("R02", before=refreshed, after=reopened, project=after)
     return page, first
 
