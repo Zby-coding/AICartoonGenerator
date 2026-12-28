@@ -40,7 +40,7 @@ function status(s:Shot){
   return take?'已采用 V'+take.version:s.cut?.motion?'静帧':'待设计'
 }
 
-function Compare({takes}:{takes:Take[]}){
+function Compare({takes,selected,close}:{takes:Take[];selected?:string;close:()=>void}){
   const area=useRef<HTMLDivElement>(null)
   function sync(play:boolean){
     for(const el of area.current!.querySelectorAll('video')){
@@ -52,11 +52,12 @@ function Compare({takes}:{takes:Take[]}){
     <div className="compare-pair">{takes.map(t=>
       <figure key={t.id}>
         <video controls muted playsInline src={clipUrl(t.id)}/>
-        <figcaption>V{t.version} · {renderName(t)}</figcaption>
+        <figcaption>V{t.version} · {renderName(t)}{t.id===selected&&<b>已采用</b>}</figcaption>
       </figure>)}</div>
     <div className="motion-buttons">
       <button className="outline" onClick={()=>sync(true)}><Icon name="play"/>同步重播</button>
       <button className="link" onClick={()=>sync(false)}>全部暂停</button>
+      <button className="link close-compare" onClick={close}>结束对比</button>
     </div>
   </div>
 }
@@ -65,6 +66,7 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
   const [selection,setSelection]=useState<number[]>([])
   const [batch,setBatch]=useState(false)
   const strip=useRef<HTMLDivElement>(null)
+  const monitor=useRef<HTMLDivElement>(null)
   const [focus,setFocus]=useState<string>()
   const [compare,setCompare]=useState<string>()
   const [deleting,setDeleting]=useState(false)
@@ -93,6 +95,9 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
   const working=p.shots.find(item=>item.cut?.job?.status==='running')
   const count=p.shots.filter(adopted).length
   const reruns=p.shots.filter(hasCurrentTake).length
+  useEffect(()=>{
+    if(focus||compare)monitor.current?.scrollIntoView({block:'nearest'})
+  },[focus,compare])
   useEffect(()=>{
     setFocus(undefined)
     setCompare(undefined)
@@ -149,7 +154,7 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
       {working?working.title+' · '+status(working):'本机队列'}
       {working?.cut?.job?.kind==='video'&&' · '+renderName(working.cut.job)}　剩余 {inQueue} 项</span>
       <button className="link" onClick={()=>cancel()}>停止队列</button></div>}
-    <div className="motion-grid">
+    <div className={'motion-grid'+(other?' comparing':'')}>
       <aside className={'box shot-picker'+(batch?' expanded':'')}>
         <div className="line shot-heading"><h3>镜头列表<span> {num(p.index+1)} / {num(p.shots.length)}</span></h3>
           <button className="link batch-toggle" aria-expanded={batch} aria-controls="batch-actions"
@@ -180,9 +185,11 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
         </div>
       </aside>
       <section className="box">
-        <div className="take-monitor">
+        <div className="take-monitor" ref={monitor}>
         <div className="line"><h3>{s.title}</h3><span className="motion-tag" aria-live="polite">{status(s)}</span></div>
-        {other&&current?<Compare takes={[current,other]}/>:current?
+        {current&&current!==chosen&&!other&&<p className="watch-version" role="status">正在预览 V{current.version}
+          {current.board!==s.job?.id?' · 旧分镜，无法采用':' · 尚未采用'}</p>}
+        {other&&current?<Compare takes={[current,other]} selected={chosen?.id} close={()=>setCompare(undefined)}/>:current?
           <video className="take-preview" key={current.id} controls muted playsInline src={clipUrl(current.id)}/>:
           <div className={'still ratio'+p.ratio}><ShotFrame p={p} shot={s}/><span className="floater">分镜首帧</span></div>}
         </div>
@@ -194,17 +201,19 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
         {list.length===0?<p className="muted">首次生成成功后自动采用。重做会保留原版本，可对比后再切换。</p>:
           <div className="version-list">{list.map(t=>
             <div key={t.id} className={current?.id===t.id?'viewing':''}>
-              <button className="version-name" onClick={()=>{setFocus(t.id);setCompare(undefined)}}>
+              <button className="version-name" aria-pressed={current===t} onClick={()=>{setFocus(t.id);setCompare(undefined)}}>
                 <Icon name="circleplay"/>V{t.version} · {renderName(t)}
               </button>
               {t.elapsed!==undefined&&<small className="elapsed"><Icon name="time"/>用时 {time(Math.round(t.elapsed))}</small>}
+              <div className="version-actions">
               {chosen?.id===t.id?<b>已采用</b>:t.board===s.job?.id?
                 <button className="link" disabled={deleting} onClick={()=>{change(choose(s,t.id));setFocus(t.id);setCompare(undefined)}}>采用 V{t.version}</button>:
                 <small>旧分镜</small>}
-              {current?.id!==t.id&&<button className="link" onClick={()=>setCompare(other===t?undefined:t.id)}>{other===t?'结束对比':'对比'}</button>}
+              {current!==t&&(other===t?<b>对比中</b>:<button className="link" onClick={()=>setCompare(t.id)}>对比</button>)}
               <a className="link" href={clipUrl(t.id)} download={p.title+'-'+num(p.index+1)+'-v'+t.version+'.mp4'}>下载</a>
               {chosen!==t&&inUse.has(t.id)&&<small>其他镜头或画风已采用</small>}
               <button className="muted" disabled={inUse.has(t.id)||deleting} onClick={()=>void discard(t)}>删除</button>
+              </div>
             </div>)}</div>}
         {current&&<details className="take-info"><summary>查看 V{current.version} 的生成参数</summary>
           <p>{current.motion}</p><small>{models[current.model]} · {profiles[current.profile??current.model].steps} 步 · 5 秒 · 24 fps · 种子 {current.seed}</small></details>}
