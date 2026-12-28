@@ -25,7 +25,8 @@ function openLibrary(){
     const data:Library=JSON.parse(raw??'null')
     if(Array.isArray(data?.list) && Number.isInteger(data.current) &&
       data.current>=-1 && data.current<data.list.length &&
-      (data.current===-1 || data.list.every((p:Project)=>Array.isArray(p?.shots) && typeof p.title==='string')))
+      (data.current===-1 ? !data.list.length :
+        data.list.every((p:Project)=>Array.isArray(p?.shots) && typeof p.title==='string')))
       return {db:data,raw,blocked:false}
   }catch{ /* Storage may be disabled by the browser. */ }
   return {db:currentRoute()==='studio'?{list:[makeProject()],current:0}:{list:[],current:-1},
@@ -197,10 +198,11 @@ function App(){
     if(latest.current!==db||localStorage.getItem(storage)!==lastSaved.current){
       throw Error('项目库已变更或无法读取，请先备份当前编辑，再刷新重试')
     }
+    return latest.current
   }
   function appendLibrary(copy:Library){
-    checkLibrary()
-    const merged={list:[...db.list,...copy.list],current:db.list.length+copy.current}
+    const current=checkLibrary()
+    const merged={list:[...current.list,...copy.list],current:current.list.length+copy.current}
     const data=JSON.stringify(merged)
     try{localStorage.setItem(storage,data)}
     catch{throw Error('浏览器没有足够的可用存储，原项目已保留。请在空项目库恢复。')}

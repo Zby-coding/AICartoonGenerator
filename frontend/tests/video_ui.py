@@ -57,6 +57,15 @@ def check_library(page, url, root):
     archive = root/'library.zip'
     download.value.save_as(archive)
     button(page,'关闭').click()
+    button(page,'我的项目').click()
+    page.evaluate('key => localStorage.setItem(key, "other tab")', storage)
+    backup_requests = []
+    page.on('request', lambda req: backup_requests.append(req.url) if req.url.endswith('/library/backup') else None)
+    button(page,'备份项目库').click()
+    expect(page.locator('.library-backup [role=status]')).to_contain_text('项目库已变更')
+    assert not backup_requests
+    page.evaluate('([key, db]) => localStorage.setItem(key, JSON.stringify(db))', [storage, original])
+    page.reload()
     with page.context.browser.new_context(viewport={'width':390,'height':844}) as context:
         other = context.new_page()
         other.goto(url)
@@ -349,6 +358,14 @@ def check_corrupt_storage(page, url):
         expect(button(page,'恢复备份')).to_be_disabled()
         assert page.evaluate("localStorage.getItem('manai.design.v1')") == '{unfinished edit'
         button(page,'关闭').click()
+        bad = '{"current":-1,"list":[{"title":"保留我","shots":[]}]}'
+        page.evaluate('(value) => localStorage.setItem("manai.design.v1", value)', bad)
+        page.goto(url+'/#studio')
+        page.reload()
+        expect(page.locator('.saved')).to_contain_text('仅本次有效')
+        button(page,'我的项目').click()
+        expect(button(page,'备份项目库')).to_be_disabled()
+        assert page.evaluate("localStorage.getItem('manai.design.v1')") == bad
     finally:
         page.evaluate("localStorage.removeItem('manai.design.v1')")
 

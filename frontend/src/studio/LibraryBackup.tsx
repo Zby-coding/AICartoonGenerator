@@ -4,7 +4,7 @@ import {type Library} from './project'
 import {running} from './queue'
 
 export function LibraryBackup({db,blocked,check,append}:{
-  db:Library;blocked:boolean;check:()=>void;append:(copy:Library)=>void
+  db:Library;blocked:boolean;check:()=>Library;append:(copy:Library)=>void
 }){
   const file=useRef<HTMLInputElement>(null)
   const working=useRef(false)
@@ -20,10 +20,10 @@ export function LibraryBackup({db,blocked,check,append}:{
     setBusy(true)
     setMessage(source?'正在校验并恢复副本…':'正在核对项目和素材…')
     try{
-      if(source)check()
+      const current=check()
       const response=await fetch('/api/library/'+(source?'restore':'backup'),{
         method:'POST',signal:request.signal,headers:{'Content-Type':source?'application/zip':'application/json'},
-        body:source??JSON.stringify(db)})
+        body:source??JSON.stringify(current)})
       if(!response.ok)throw Error((await response.json()).error)
       if(source){
         const copy:Library=await response.json()
