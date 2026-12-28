@@ -80,7 +80,8 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
   for(const project of library)for(const shot of project.shots){
     const id=adopted(shot)?.id
     if(id)inUse.add(id)
-    if(shot.otherCut?.selected)inUse.add(shot.otherCut.selected)
+    if(shot!==s)for(const take of shot.cut?.takes??[])inUse.add(take.id)
+    for(const take of shot.otherCut?.takes??[])inUse.add(take.id)
   }
   const action=hasCurrentTake(s)?'重做':'生成'
   const current=list.find(t=>t.id===focus)??chosen??list.find(t=>t.board===s.job?.id)
@@ -221,7 +222,7 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
               {(!pair?.includes(t)||t===chosen)&&takeAction(t)}
               {current!==t&&(other===t?<b>对比中</b>:<button className="link" onClick={()=>setCompare(t.id)}>对比</button>)}
               <a className="link" href={clipUrl(t.id)} download={p.title+'-'+num(p.index+1)+'-v'+t.version+'.mp4'}>下载</a>
-              {chosen!==t&&inUse.has(t.id)&&<small>其他镜头或画风已采用</small>}
+              {chosen!==t&&inUse.has(t.id)&&<small>其他项目、镜头或画风仍在使用</small>}
               <button className="muted" disabled={inUse.has(t.id)||deleting} onClick={()=>void discard(t)}>删除</button>
               </div>
             </div>)}</div>}

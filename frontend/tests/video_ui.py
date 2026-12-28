@@ -42,6 +42,42 @@ class Renderer:
         return out
 
 
+def check_library(page, url, root):
+    storage = 'manai.design.v1'
+    original = page.evaluate('key => JSON.parse(localStorage.getItem(key))', storage)
+    button(page,'我的项目').click()
+    with page.expect_download() as download:
+        button(page,'备份项目库').click(timeout=2000)
+    archive = root/'library.zip'
+    download.value.save_as(archive)
+    button(page,'关闭').click()
+    with page.context.browser.new_context(viewport={'width':390,'height':844}) as context:
+        other = context.new_page()
+        other.goto(url)
+        for size in (1,2):
+            if size == 1:
+                button(other,'展开导航').click()
+            button(other,'我的项目').filter(visible=True).click()
+            other.locator('input[accept=".zip"]').set_input_files(archive)
+            expect(other.locator('#dialog')).not_to_be_visible()
+            other.reload()
+            db = other.evaluate('key => JSON.parse(localStorage.getItem(key))',storage)
+            assert len(db['list']) == size and db['current'] == size-1
+            take = db['list'][-1]['shots'][0]['cut']
+            assert len(take['takes']) == 2 and take['selected'] == take['takes'][0]['id']
+            previous = (original if size == 1 else db)['list'][0]['shots'][0]['cut']
+            assert take['selected'] != previous['selected']
+            expect(other.locator('.motion-tag')).to_have_text('已采用 V1')
+            other.wait_for_function("document.querySelector('.take-preview')?.readyState>=2")
+        button(other,'我的项目').click()
+        other.evaluate('key => localStorage.setItem(key, "other tab")', storage)
+        other.locator('input[accept=".zip"]').set_input_files(archive)
+        expect(other.locator('#dialog')).to_contain_text('项目库已变更')
+        other.reload()
+        assert other.evaluate('key => localStorage.getItem(key)',storage) == 'other tab'
+    assert page.evaluate('key => JSON.parse(localStorage.getItem(key))',storage) == original
+
+
 def run():
     sys.addaudithook(loopback_only)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -110,6 +146,7 @@ def run():
             click("采用 V2")
             click("采用 V1")
             expect(page.locator(".motion-shots button").first).to_be_visible()
+            check_library(page,url,root)
             layout("motion")
             page.set_viewport_size({"width":390,"height":844})
             page.evaluate("window.scrollTo(0,0)")
@@ -175,6 +212,13 @@ def run():
             }""")
             page.reload()
             expect(button(page,"删除").first).to_be_disabled()
+            page.evaluate("""() => {
+                const key = 'manai.design.v1', db = JSON.parse(localStorage.getItem(key))
+                delete db.list[db.current].shots[0].otherCut.selected
+                localStorage.setItem(key, JSON.stringify(db))
+            }""")
+            page.reload()
+            expect(button(page,"删除").first).to_be_disabled(timeout=1000)
             page.evaluate("data => localStorage.setItem('manai.design.v1', data)", original)
             page.reload()
             expect(button(page,"删除").first).to_be_enabled()

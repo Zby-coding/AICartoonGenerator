@@ -549,3 +549,8 @@ dialog h3{font-size:16px}
  .poster{top:0;height:105%;background-size:cover;background-position:27% center;mask-image:linear-gradient(90deg,transparent,#000 36%),linear-gradient(#000 67%,transparent)}
  .leadin p{font-size:12px;max-width:340px}
 }
+
+.library-backup{padding:14px 0;margin:4px 0 10px;border-bottom:1px solid var(--line)}
+.library-backup .flex{gap:10px;flex-wrap:wrap}
+.library-backup .outline{flex:1;min-height:42px;padding:0 10px}
+.library-backup small{display:block;margin-top:9px;color:#645d76;line-height:1.6;overflow-wrap:anywhere}

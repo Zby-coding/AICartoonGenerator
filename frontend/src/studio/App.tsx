@@ -9,6 +9,7 @@ import {hasLocalService,LocalTasks} from './LocalTasks'
 import {LOCAL,DEMO_LOCAL,storage,type Engine} from './project'
 import {adopted,cancelTasks} from './motion'
 import {Player} from './Player'
+import {LibraryBackup} from './LibraryBackup'
 import {BrandDefs,Frame,Icon,Logo} from './ui'
 import {defaults,example,films,makeProject,pristineExample,steps,Stage,type Step,type Library,type Project} from './project'
 import './studio.css'
@@ -17,13 +18,14 @@ const tabs=[['home','首页'],['tools','创作工具'],['examples','样片展示
 const title={home:'短剧与漫剧创作平台',plans:'年度授权',studio:'创作工作台'}
 const currentRoute=()=>location.hash.slice(1)||'home'
 
-function openLibrary():Library{
+function openLibrary(){
   try{
-    const data=JSON.parse(localStorage.getItem(storage)??'null')
+    const raw=localStorage.getItem(storage)
+    const data:Library=JSON.parse(raw??'null')
     if(Array.isArray(data?.list) && data.list[data.current] &&
-      data.list.every((p:Project)=>Array.isArray(p?.shots) && typeof p.title==='string')) return data
+      data.list.every((p:Project)=>Array.isArray(p?.shots) && typeof p.title==='string')) return {db:data,raw}
   }catch{ /* Storage may be disabled by the browser. */ }
-  return currentRoute()==='studio'?{list:[makeProject()],current:0}:{list:[],current:-1}
+  return {db:currentRoute()==='studio'?{list:[makeProject()],current:0}:{list:[],current:-1},raw:null}
 }
 
 function Modal({overlay,close}:{overlay:Overlay;close:()=>void}){
@@ -49,10 +51,13 @@ function Modal({overlay,close}:{overlay:Overlay;close:()=>void}){
 function App(){
   const [route,setRoute]=useState(currentRoute)
   const page=route==='studio'||route==='plans'?route:'home'
-  const [db,setDb]=useState(()=>finishDue(openLibrary(),Date.now()))
+  const [initial]=useState(openLibrary)
+  const [db,setDb]=useState(()=>finishDue(initial.db,Date.now()))
   const p=db.list[db.current]
   const [saved,setSaved]=useState(true)
-  const lastSaved=useRef<string>()
+  const lastSaved=useRef(initial.raw)
+  const latest=useRef(db)
+  latest.current=db
   const [options,setOptions]=useState(defaults)
   const [demo,setDemo]=useState<Demo>({type:0,shot:2,guide:2})
   const [idea,setIdea]=useState('')
@@ -70,7 +75,7 @@ function App(){
   useEffect(()=>{
     if(!db.list.length)return
     try{
-      if(lastSaved.current!==undefined&&localStorage.getItem(storage)!==lastSaved.current){
+      if(localStorage.getItem(storage)!==lastSaved.current){
         setSaved(false)
         return
       }
@@ -181,10 +186,27 @@ function App(){
     if(!idea.trim()||idea.trim()===example)openExample(Stage.script)
     else openProject(makeProject(idea,options))
   }
+  function checkLibrary(){
+    if(latest.current!==db||localStorage.getItem(storage)!==lastSaved.current){
+      throw Error('项目库已变更或无法读取，请先备份当前编辑，再刷新重试')
+    }
+  }
+  function appendLibrary(copy:Library){
+    checkLibrary()
+    const merged={list:[...db.list,...copy.list],current:db.list.length+copy.current}
+    const data=JSON.stringify(merged)
+    try{localStorage.setItem(storage,data)}
+    catch{throw Error('浏览器没有足够的可用存储，原项目已保留。请在空项目库恢复。')}
+    lastSaved.current=data
+    setDb(merged)
+    go('studio')
+    notify('已追加 '+copy.list.length+' 个项目副本，原项目保留')
+  }
   function projects(){
     setMenu(false)
     show({title:'我的项目',body:<>
-      <p className="copy">项目仅保存在当前浏览器。可导出分镜文件做备份。</p>
+      {hasLocalService?<LibraryBackup db={db} check={checkLibrary} append={appendLibrary}/>:
+        <p className="copy">项目保存在当前浏览器中。项目库备份与恢复需从本机 AI 工作台打开。</p>}
       <div className="projects">{db.list.length?db.list.map((item,index)=>
         <button key={index} onClick={()=>selectProject(index)}>
           <Frame index={2} type={item.type} local={item.engine===LOCAL} src={imageUrl(item.character)}/><span><b>{item.title}</b>
