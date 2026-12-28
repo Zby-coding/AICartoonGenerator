@@ -101,6 +101,8 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
   useEffect(()=>{
     setFocus(undefined)
     setCompare(undefined)
+  },[p.index])
+  useEffect(()=>{
     const list=strip.current
     const item=list?.children[p.index]
     if(!list||!item)return
@@ -121,7 +123,10 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
       if(kind==='video'&&targets.length>1&&!window.confirm(
         '使用 '+profile.label+'（'+profile.sizes[p.ratio]+'，'+profile.steps+' 步）逐一生成 '+targets.length+' 个片段？已采用的版本将保留。'))return
       update(next)
-      if(kind==='video'){setSelection([]);setBatch(false)}
+      if(kind==='video'){
+        setSelection(selection.filter(i=>!targets.includes(i)))
+        setBatch(false)
+      }
     }catch(error){notify((error as Error).message)}
   }
   async function discard(take:Take){
