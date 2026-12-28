@@ -7,6 +7,7 @@ export function Player({project,start=0,autoplay=false,pause=false,loops,onEditL
   project:Project; start?:number; autoplay?:boolean;pause?:boolean;loops?:'current'|'all';onEditLoop?:(index:number)=>void
 }){
   const [position,setPosition]=useState(()=>duration(project,start))
+  const screen=useRef<HTMLDivElement>(null)
   const [playing,setPlaying]=useState(autoplay)
   const [anchor,setAnchor]=useState<{time:number;end?:number}>({time:position})
   const points=useMemo(()=>loops?loopPoints(project).filter(point=>loops==='all'||point.index===start):[],[project,start,loops])
@@ -18,11 +19,18 @@ export function Player({project,start=0,autoplay=false,pause=false,loops,onEditL
 
   useEffect(()=>{
     if(!playing)return
-    const stamp=performance.now()-anchor.time*1000
+    const preview=anchor.end&&screen.current?.querySelector('video')
+    let stamp=performance.now()
+    let now=anchor.time
     const until=Math.min(total,anchor.end??total)
     let timer=requestAnimationFrame(tick)
     function tick(){
-      const now=Math.min(until,(performance.now()-stamp)/1000)
+      const next=performance.now()
+      // A cold seek near the end of a clip can take most of the preview window.
+      if(preview&&(preview.error||!preview.isConnected))return setPlaying(false)
+      if(!preview||(!preview.seeking&&preview.readyState>=2&&!preview.paused))
+        now=Math.min(until,now+(next-stamp)/1000)
+      stamp=next
       setPosition(now)
       if(now<until)timer=requestAnimationFrame(tick)
       else setPlaying(false)
@@ -39,7 +47,7 @@ export function Player({project,start=0,autoplay=false,pause=false,loops,onEditL
     setPlaying(true)
   }
   return <div className="player" id="viewer">
-    <div className={'display ratio'+project.ratio}>
+    <div ref={screen} className={'display ratio'+project.ratio}>
       {video?<Clip key={video.id} src={clipUrl(video.id)} clock={sourceTime(shot,localTime)}
         loop={shot.seconds>5&&shot.cut?.tail==='loop'}
         playing={playing&&(localTime<5||shot.cut?.tail==='loop')}/>:<ShotFrame p={project} shot={shot}/>}
