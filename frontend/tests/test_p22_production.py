@@ -94,6 +94,19 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual([row["number"] for row in result["queue"]], [4,5,5], result["errors"])
         self.assertIn("预检", result["errors"][0])
         self.assertEqual(result["counts"], {"wan":0, "h3":0})
+        path = self.root/"anime-design.json"
+        snapshot = read(path)
+        snapshot["shots"][0]["prompt"] = "变更"
+        save(path, snapshot)
+        self.assertIn("第 4 镜", audit_production(self.root, self.config, production="A03")["errors"][0])
+        path = self.root/"adopt-5-v2.json"
+        snapshot = read(path)
+        item = snapshot["origins"][0]["localStorage"][0]
+        db = json.loads(item["value"])
+        db["list"][0]["shots"][1]["cut"]["selected"] = "错误版本"
+        item["value"] = json.dumps(db)
+        save(path, snapshot)
+        self.assertIn("第 5 镜", audit_production(self.root, self.config, production="A03")["errors"][0])
 
     def test_square_anime_requires_native_boards_and_h3_on_original_shot_two(self):
         self.config.update(style="anime", ratio="1:1", select=[2,3], compare=[2])

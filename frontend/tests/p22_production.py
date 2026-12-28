@@ -145,7 +145,7 @@ def check_style_switches(batch, project):
                     or any(switched.get(k) != shot.get(k) for k in ("seconds", "scale", "cue", "prompt", "caption"))
                     or switched.get("job") or switched.get("cut")
                     or switched.get("otherJob") != shot["job"] or switched.get("otherCut") != cut):
-                raise ValueError(f"{phase} 第 {i+1} 镜切换画风后出镜清单、分镜或版本不符")
+                raise ValueError(f"{phase} 第 {batch.config['select'][i]} 镜切换画风后出镜清单、分镜或版本不符")
 
 
 def check_adoptions(batch):
@@ -192,8 +192,8 @@ def check_adoptions(batch):
             raise ValueError(f"{name} 项目或定妆照改变")
         if len(snapshot["shots"]) != len(numbers):
             raise ValueError(f"{name} 镜头数量改变")
-        for n, (original, selected) in enumerate(zip(project["shots"], change["selected"]), 1):
-            if snapshot["shots"][n-1] != dict(original, cut=dict(original["cut"], selected=selected)):
+        for n, original, selected, actual in zip(numbers, project["shots"], change["selected"], snapshot["shots"], strict=True):
+            if actual != dict(original, cut=dict(original["cut"], selected=selected)):
                 raise ValueError(f"{name} 第 {n} 镜采用版本、原片清单或镜头设定改变")
     check_style_switches(batch, project)
     return project["character"]["id"]
