@@ -133,6 +133,8 @@ def run():
             click("对比")
             expect(button(page,"结束对比")).to_be_in_viewport(ratio=1)
             expect(page.locator(".compare-pair b")).to_have_text("已采用")
+            expect(button(page.locator(".compare-pair"),"采用 V2")).to_be_enabled()
+            assert page.locator(".render-tools").bounding_box()["y"]<page.locator(".take-versions").bounding_box()["y"]
             click("已选 1 镜")
             click("收起批量")
             expect(page.locator(".compare-pair video")).to_have_count(2)

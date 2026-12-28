@@ -59,8 +59,8 @@
 .motion-work a:focus-visible{outline:3px solid #9d82ff;outline-offset:2px}
 .take-info p{white-space:pre-wrap;margin:10px 0;overflow-wrap:anywhere}
 .compare-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.compare-pair figcaption{text-align:center;margin:8px 0;color:var(--quiet)}
-.compare-pair b{font-size:12px;margin-left:8px}
+.compare-pair figcaption{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:0 10px;min-height:44px;color:var(--quiet)}
+.compare-pair b{font-size:12px}
 .close-compare{margin-left:auto}
 .motion-work .take-monitor{scroll-margin-block:12px}
 .cut-stage .clips{margin:12px 0 24px}
@@ -128,7 +128,6 @@
   .take-versions .version-head{margin-top:0}
   .take-versions{order:1}
   .motion-editor{order:2}
-  .comparing .take-versions{order:0}
   .take-monitor .motion-buttons .outline{min-height:44px}
   .playerbar button{min-width:44px;min-height:44px}
   .playerbar .seek-track{min-height:44px}

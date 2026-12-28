@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useRef,useState,type ReactNode} from 'react'
 import {duration,films,num,Stage,storage,time,type Project,type Shot} from './project'
 import {adopted,choose,clipUrl,hasCurrentTake,needsVideo,offset,pending,removeVersion,shotName,startTasks,type Model,type Take,type Task} from './motion'
 import {Icon,ShotFrame} from './ui'
@@ -40,7 +40,7 @@ function status(s:Shot){
   return take?'已采用 V'+take.version:s.cut?.motion?'静帧':'待设计'
 }
 
-function Compare({takes,selected,close}:{takes:Take[];selected?:string;close:()=>void}){
+function Compare({takes,action,close}:{takes:Take[];action:(t:Take)=>ReactNode;close:()=>void}){
   const area=useRef<HTMLDivElement>(null)
   function sync(play:boolean){
     for(const el of area.current!.querySelectorAll('video')){
@@ -52,7 +52,7 @@ function Compare({takes,selected,close}:{takes:Take[];selected?:string;close:()=
     <div className="compare-pair">{takes.map(t=>
       <figure key={t.id}>
         <video controls muted playsInline src={clipUrl(t.id)}/>
-        <figcaption>V{t.version} · {renderName(t)}{t.id===selected&&<b>已采用</b>}</figcaption>
+        <figcaption>V{t.version} · {renderName(t)}{action(t)}</figcaption>
       </figure>)}</div>
     <div className="motion-buttons">
       <button className="outline" onClick={()=>sync(true)}><Icon name="play"/>同步重播</button>
@@ -85,6 +85,7 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
   const action=hasCurrentTake(s)?'重做':'生成'
   const current=list.find(t=>t.id===focus)??chosen??list.find(t=>t.board===s.job?.id)
   const other=list.find(t=>t.id===compare&&t.id!==current?.id)
+  const pair=current&&other?[current,other]:undefined
   const model=p.model??'h3'
   const mode=model==='wan'&&p.profile==='draft'?'draft':model
   const profile=profiles[mode]
@@ -113,6 +114,12 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
   },[p.index,batch])
   function change(shot:Shot){
     update({shots:p.shots.map((old,i)=>i===p.index?shot:old)})
+  }
+  function takeAction(t:Take){
+    if(t===chosen)return <b>已采用</b>
+    if(t.board!==s.job?.id)return <small>旧分镜</small>
+    return <button className="link" disabled={deleting}
+      onClick={()=>{change(choose(s,t.id));setFocus(t.id);setCompare(undefined)}}>采用 V{t.version}</button>
   }
   function submit(indices:number[],kind:Task['kind'],replace=false){
     const targets=indices
@@ -159,7 +166,7 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
       {working?working.title+' · '+status(working):'本机队列'}
       {working?.cut?.job?.kind==='video'&&' · '+renderName(working.cut.job)}　剩余 {inQueue} 项</span>
       <button className="link" onClick={()=>cancel()}>停止队列</button></div>}
-    <div className={'motion-grid'+(other?' comparing':'')}>
+    <div className="motion-grid">
       <aside className={'box shot-picker'+(batch?' expanded':'')}>
         <div className="line shot-heading"><h3>镜头列表<span> {num(p.index+1)} / {num(p.shots.length)}</span></h3>
           <button className="link batch-toggle" aria-expanded={batch} aria-controls="batch-actions"
@@ -194,7 +201,7 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
         <div className="line"><h3>{s.title}</h3><span className="motion-tag" aria-live="polite">{status(s)}</span></div>
         {current&&current!==chosen&&!other&&<p className="watch-version" role="status">正在预览 V{current.version}
           {current.board!==s.job?.id?' · 旧分镜，无法采用':' · 尚未采用'}</p>}
-        {other&&current?<Compare takes={[current,other]} selected={chosen?.id} close={()=>setCompare(undefined)}/>:current?
+        {pair?<Compare takes={pair} action={takeAction} close={()=>setCompare(undefined)}/>:current?
           <video className="take-preview" key={current.id} controls muted playsInline src={clipUrl(current.id)}/>:
           <div className={'still ratio'+p.ratio}><ShotFrame p={p} shot={s}/><span className="floater">分镜首帧</span></div>}
         </div>
@@ -211,9 +218,7 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
               </button>
               {t.elapsed!==undefined&&<small className="elapsed"><Icon name="time"/>用时 {time(Math.round(t.elapsed))}</small>}
               <div className="version-actions">
-              {chosen?.id===t.id?<b>已采用</b>:t.board===s.job?.id?
-                <button className="link" disabled={deleting} onClick={()=>{change(choose(s,t.id));setFocus(t.id);setCompare(undefined)}}>采用 V{t.version}</button>:
-                <small>旧分镜</small>}
+              {(!pair?.includes(t)||t===chosen)&&takeAction(t)}
               {current!==t&&(other===t?<b>对比中</b>:<button className="link" onClick={()=>setCompare(t.id)}>对比</button>)}
               <a className="link" href={clipUrl(t.id)} download={p.title+'-'+num(p.index+1)+'-v'+t.version+'.mp4'}>下载</a>
               {chosen!==t&&inUse.has(t.id)&&<small>其他镜头或画风已采用</small>}
