@@ -202,7 +202,7 @@ export function MotionStage({p,library,update,edit,cancel,notify}:Props){
           <div className="version-list">{list.map(t=>
             <div key={t.id} className={current?.id===t.id?'viewing':''}>
               <button className="version-name" aria-pressed={current===t} onClick={()=>{setFocus(t.id);setCompare(undefined)}}>
-                <Icon name="circleplay"/>V{t.version} · {renderName(t)}
+                <Icon name="circleplay"/>预览 V{t.version} · {renderName(t)}
               </button>
               {t.elapsed!==undefined&&<small className="elapsed"><Icon name="time"/>用时 {time(Math.round(t.elapsed))}</small>}
               <div className="version-actions">
