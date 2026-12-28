@@ -271,6 +271,14 @@ def generate(page, root, report, wait):
     save(root/"adopted.json", page.context.storage_state())
 
 
+def download_cut(page, path):
+    button(page, "导出 MP4").click()
+    with page.expect_request("**/api/export") as request, page.expect_download(timeout=600000) as download:
+        button(page, "开始合成").click()
+    download.value.save_as(path)
+    return request.value.post_data_json
+
+
 def export(page, root, report):
     config = report["config"]
     ids = config["select"]
@@ -293,15 +301,11 @@ def export(page, root, report):
         report["preview"].append(dict(number=n, **observed.json_value()))
     page.screenshot(path=root/"preview.png")
     expect(page.get_by_label("样片进度")).to_have_value(str(5*len(ids)), timeout=9000)
-    button(page, "导出 MP4").click()
     started = time.monotonic()
-    with page.expect_request("**/api/export") as request, page.expect_download(timeout=600000) as download:
-        button(page, "开始合成").click()
     path = root/"movie.mp4"
     if path.exists():
         path = root/f"movie-{uuid4().hex}.mp4"
-    download.value.save_as(path)
-    cut = report["cut"] = request.value.post_data_json
+    cut = report["cut"] = download_cut(page, path)
     if cut["ratio"] != RATIOS.index(config["ratio"]) or len(cut["shots"]) != len(ids):
         raise ValueError("导出画幅或镜数错误")
     for n, entry in zip(ids, cut["shots"]):
