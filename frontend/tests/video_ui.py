@@ -1,0 +1,150 @@
+"""Headless Chrome, real local HTTP queue + file export. Only inference uses test media."""
+import asyncio
+import time
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import av
+from playwright.sync_api import sync_playwright, expect
+
+from local_gpu import button, loopback_only
+from local_ui import ART, host
+from manai.media import convert
+
+OUT = Path(".cache/video-ui")
+
+
+class Renderer:
+    def __init__(self, root):
+        self.root = root
+        self.movie = root/"source.mp4"
+        self.requests = []
+        convert("-f","lavfi","-i","testsrc2=s=640x360:d=5:r=24","-c:v","libx264",str(self.movie))
+
+    def release(self):
+        pass
+
+    async def generate(self, job, progress):
+        req=job["request"]
+        self.requests.append(req)
+        out=self.root/job["id"]/"fixture"
+        if req["kind"] == "motion":
+            out.write_text("0–1秒 抬头\n1–3秒 凝视窗外\n3–5秒 微笑",encoding="utf8")
+        elif req["kind"] == "video":
+            for i in range(5):
+                if progress(step=i, phase="采样"):
+                    return None
+                await asyncio.sleep(.2)
+            shutil.copyfile(self.movie,out)
+        else:
+            shutil.copyfile(ART/("keyart.png" if req["kind"]=="character" else "anime.png"),out)
+        return out
+
+
+def run():
+    sys.addaudithook(loopback_only)
+    OUT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
+        root=Path(tmp)
+        renderer=Renderer(root)
+        browser=pw.chromium.launch(channel="chrome",args=["--mute-audio","--disable-background-networking"])
+        page=browser.new_page(viewport={"width":1440,"height":960})
+        page.set_default_timeout(10000)
+        errors=[]
+        page.on("pageerror",lambda exc:errors.append(str(exc)))
+        page.on("dialog",lambda d:d.accept())
+        def click(name):
+            button(page,name).click()
+        def wait_video(expression):
+            for _ in range(80):
+                if page.evaluate(expression):
+                    return
+                time.sleep(.05)
+            raise AssertionError(expression)
+        def layout(label):
+            for size in (1440,1024,800,390,320):
+                page.set_viewport_size({"width":size,"height":910})
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), (label,size)
+                if size in (1440,390):
+                    page.screenshot(path=OUT/f"{label}-{size}.png",full_page=True)
+            page.set_viewport_size({"width":1440,"height":960})
+        with host(root,renderer=renderer) as url:
+            page.goto(url)
+            page.get_by_label("生成方式").select_option("2")
+            page.get_by_label("创作类型").select_option("1")
+            page.get_by_label("故事或剧本").fill("雪落在屋顶。小满靠近窗台。她抬头看雪。")
+            button(page.locator("#compose"),"开始创作").click()
+            click("确认剧本并拆分")
+            click("确认整套设定并定妆")
+            click("批量生成")
+            expect(page.get_by_text("已完成 3 / 3")).to_be_visible()
+            click("生成动态视频")
+            field=page.get_by_label("动作与运镜")
+            expect(field).to_have_value("0–1秒 抬头\n1–3秒 凝视窗外\n3–5秒 微笑")
+            expect(page.locator(".motion-queue")).to_have_count(0)
+            field.fill("雪花飘落，镜头推近。")
+            click("快速")
+            page.get_by_label("选择镜头 01").check()
+            page.get_by_label("选择镜头 03").check()
+            click("生成选中镜头 (2)")
+            page.reload()
+            expect(page.locator(".motion-work .workhead")).to_contain_text("2 镜动态",timeout=12000)
+            vids=[r for r in renderer.requests if r["kind"]=="video"]
+            assert len(vids)==2 and all(r["model"]=="wan" for r in vids)
+            assert any(r["motion"]=="雪花飘落，镜头推近。" for r in vids)
+            click("高质量")
+            click("重做本镜视频")
+            expect(page.locator(".version-list>div")).to_have_count(2)
+            expect(page.locator(".motion-tag")).to_have_text("已采用 V1")
+            assert renderer.requests[-1]["model"]=="h3"
+            click("对比")
+            click("同步重播")
+            wait_video("[...document.querySelectorAll('.compare-pair video')].every(v=>v.currentTime>0)")
+            click("全部暂停")
+            click("采用 V2")
+            click("采用 V1")
+            expect(page.locator(".motion-shots button").first).to_be_visible()
+            layout("motion")
+            expect(button(page,"删除").last).to_be_disabled()
+            button(page,"删除").first.click()
+            expect(page.locator(".version-list>div")).to_have_count(1)
+            click("进入时间线")
+            page.get_by_label("入片时长").select_option("6")
+            page.get_by_label("超出 5 秒").select_option("loop")
+            page.get_by_label("本镜字幕").fill("窗外下起了雪。")
+            layout("timeline")
+            click("预览与导出")
+            click("播放或暂停")
+            wait_video("document.querySelector('#viewer video')?.currentTime > .2")
+            click("播放或暂停")
+            seek=page.get_by_label("样片进度")
+            def jump(value):
+                seek.evaluate("""(el,n)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')
+                  .set.call(el,n);el.dispatchEvent(new Event('input',{bubbles:true}))}""",value)
+            jump(5.5)
+            wait_video("Math.abs(document.querySelector('#viewer video').currentTime-.5)<.1")
+            jump(6.1)
+            expect(page.locator("#viewer img")).to_be_visible()
+            jump(10.1)
+            expect(page.locator("#viewer video")).to_be_visible()
+            click("导出 MP4")
+            with page.expect_download(timeout=40000) as export:
+                click("开始合成")
+            export.value.save_as(OUT/"mix.mp4")
+            with av.open(str(OUT/"mix.mp4")) as movie:
+                assert movie.streams.video[0].codec_context.name=="h264"
+                assert len(list(movie.decode(video=0)))==336
+            click("动态视频")
+            click("生成整集 · 3 镜")
+            expect(button(page,"停止队列")).to_be_visible()
+            click("停止队列")
+            expect(page.locator(".motion-queue")).to_have_count(0,timeout=15000)
+            expect(page.locator(".motion-work .workhead")).to_contain_text("2 镜动态")
+            assert not errors,errors
+        browser.close()
+    print("PASS motion drafts, batch/reload, version compare, rollback, deletion, mixed playback, MP4, cancellation")
+
+
+if __name__=="__main__":
+    run()

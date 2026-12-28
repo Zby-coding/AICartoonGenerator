@@ -6,7 +6,14 @@
     "dev": "node node_modules/vite/bin/vite.js --host 127.0.0.1",
     "check": "node node_modules/typescript/bin/tsc --noEmit",
     "build": "npm run check && node node_modules/vite/bin/vite.js build",
-    "build:offline": "npm run check && node tools/offline-preview.mjs"
+    "build:offline": "npm run check && node tools/offline-preview.mjs",
+    "studio:p22": "npm run build && python -B -u -X utf8 tests/p22_studio.py",
+    "batch:p22": "python -B -u -X utf8 tests/p22_batch.py",
+    "audit:a01": "python -B -u -X utf8 tests/p22_production.py --production A01",
+    "audit:a02": "python -B -u -X utf8 tests/p22_production.py --production A02",
+    "media:p22": "python -B -u -X utf8 tests/p22_media.py",
+    "review:p22": "python -B -u -X utf8 tests/p22_review_server.py",
+    "test:p22": "python -B -X utf8 -m unittest discover -s tests -p test_p22*.py && python -B -X utf8 tests/accept_media.test.py && python -B -X utf8 tests/p22_smoke.py"
   },
   "dependencies": {
     "react": "18.3.1",
