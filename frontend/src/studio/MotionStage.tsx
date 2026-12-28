@@ -8,6 +8,7 @@ import './motion.css'
 
 type Props={
   p:Project
+  library:Project[]
   update:(changes:Partial<Project>)=>void
   edit:(change:(p:Project)=>Project)=>void
   cancel:(id?:string)=>void
@@ -60,7 +61,7 @@ function Compare({takes}:{takes:Take[]}){
   </div>
 }
 
-export function MotionStage({p,update,edit,cancel,notify}:Props){
+export function MotionStage({p,library,update,edit,cancel,notify}:Props){
   const [selection,setSelection]=useState<number[]>([])
   const [focus,setFocus]=useState<string>()
   const [compare,setCompare]=useState<string>()
@@ -71,6 +72,12 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
   const ready=s.job?.status==='success'
   const list=[...s.cut?.takes??[]].reverse()
   const chosen=adopted(s)
+  const inUse=new Set<string>()
+  for(const project of library)for(const shot of project.shots){
+    const id=adopted(shot)?.id
+    if(id)inUse.add(id)
+    if(shot.otherCut?.selected)inUse.add(shot.otherCut.selected)
+  }
   const action=hasCurrentTake(s)?'重做':'生成'
   const current=list.find(t=>t.id===focus)??chosen??list.find(t=>t.board===s.job?.id)
   const other=list.find(t=>t.id===compare&&t.id!==current?.id)
@@ -101,7 +108,7 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
     }catch(error){notify((error as Error).message)}
   }
   async function discard(take:Take){
-    if(deleting||chosen?.id===take.id||!confirm('永久删除本机视频 V'+take.version+'？此操作无法撤销。'))return
+    if(deleting||inUse.has(take.id)||!confirm('永久删除本机视频 V'+take.version+'？此操作无法撤销。'))return
     setDeleting(true)
     try{
       const result=await fetch('/api/videos/'+take.id+'/delete',{method:'POST',
@@ -173,7 +180,8 @@ export function MotionStage({p,update,edit,cancel,notify}:Props){
                 <small>旧分镜</small>}
               {current?.id!==t.id&&<button className="link" onClick={()=>setCompare(other===t?undefined:t.id)}>{other===t?'结束对比':'对比'}</button>}
               <a className="link" href={clipUrl(t.id)} download={p.title+'-'+num(p.index+1)+'-v'+t.version+'.mp4'}>下载</a>
-              <button className="muted" disabled={chosen===t||deleting} onClick={()=>void discard(t)}>删除</button>
+              {chosen!==t&&inUse.has(t.id)&&<small>其他镜头或画风已采用</small>}
+              <button className="muted" disabled={inUse.has(t.id)||deleting} onClick={()=>void discard(t)}>删除</button>
             </div>)}</div>}
         {current&&<details className="take-info"><summary>查看 V{current.version} 的生成参数</summary>
           <p>{current.motion}</p><small>{models[current.model]} · {profiles[current.profile??current.model].steps} 步 · 5 秒 · 24 fps · 种子 {current.seed}</small></details>}

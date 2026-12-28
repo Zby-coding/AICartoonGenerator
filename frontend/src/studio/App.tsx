@@ -238,7 +238,7 @@ function App(){
       setOptions(settings)
       openExample(Stage.board,settings)
     }}/>}
-    {page==='studio'&&p&&<Studio key={db.current} modalOpen={!!overlay}
+    {page==='studio'&&p&&<Studio key={db.current} modalOpen={!!overlay} library={db.list}
       {...{p,edit,update,run,generate,cancel,changeMode,notify,projects,upload,watch,show,close,removeShot}}/>}
     {page!=='studio'&&<footer id="bottom"><div className="wrap">
       <div>{logo}<p className="muted">短剧与漫剧创作平台</p></div>

@@ -107,6 +107,30 @@ def run():
             expect(page.locator(".motion-shots button").first).to_be_visible()
             layout("motion")
             expect(button(page,"删除").last).to_be_disabled()
+            original = page.evaluate("""() => {
+                const key = 'manai.design.v1', saved = localStorage.getItem(key)
+                const library = JSON.parse(saved), copy = structuredClone(library.list[library.current])
+                const cut = copy.shots[copy.index].cut
+                cut.selected = cut.takes[1].id
+                copy.title = '另一个采用 V2 的项目'
+                library.list.push(copy)
+                localStorage.setItem(key, JSON.stringify(library))
+                return saved
+            }""")
+            page.reload()
+            expect(button(page,"删除").first).to_be_disabled()
+            page.evaluate("""() => {
+                const key = 'manai.design.v1', library = JSON.parse(localStorage.getItem(key))
+                const copy = library.list.pop(), shot = copy.shots[copy.index]
+                const active = library.list[library.current]
+                Object.assign(active.shots[active.index], {otherCut:shot.cut, otherJob:shot.job})
+                localStorage.setItem(key, JSON.stringify(library))
+            }""")
+            page.reload()
+            expect(button(page,"删除").first).to_be_disabled()
+            page.evaluate("data => localStorage.setItem('manai.design.v1', data)", original)
+            page.reload()
+            expect(button(page,"删除").first).to_be_enabled()
             button(page,"删除").first.click()
             expect(page.locator(".version-list>div")).to_have_count(1)
             click("进入时间线")

@@ -15,6 +15,7 @@ import {ShotPlan} from './ShotPlan'
 export type Overlay={title:string;body:ReactNode;wide?:boolean}
 interface Props {
   p:Project
+  library:Project[]
   edit:(change:(item:Project)=>Project)=>void
   update:(changes:Partial<Project>)=>void
   run:(indices:number[])=>void
@@ -31,7 +32,7 @@ interface Props {
   removeShot:()=>void
 }
 
-export function Studio({p,edit,update,run,generate,cancel,changeMode,notify,projects,upload,watch,show,close,modalOpen,removeShot}:Props){
+export function Studio({p,library,edit,update,run,generate,cancel,changeMode,notify,projects,upload,watch,show,close,modalOpen,removeShot}:Props){
   useLayoutEffect(()=>{window.scrollTo(0,0)},[p.step])
   const [count,setCount]=useState('')
   const busy=running(p)
@@ -165,7 +166,7 @@ export function Studio({p,edit,update,run,generate,cancel,changeMode,notify,proj
         </div>
       </section>}
       {p.step===Stage.board&&<Board {...{p,update,change,watch,batch,run,remove}} openMotion={()=>step(Stage.motion)}/>}
-      {p.step===Stage.motion&&<MotionStage {...{p,edit,update,cancel,notify}}/>}
+      {p.step===Stage.motion&&<MotionStage {...{p,library,edit,update,cancel,notify}}/>}
       {p.step===Stage.edit&&<CutStage {...{p,update}}/>}
       {p.step===Stage.queue&&<Queue {...{p,change,step,run,batch,stop,cancel,update}}/>}
       {p.step===Stage.preview&&<section className="box stage finalcut">
