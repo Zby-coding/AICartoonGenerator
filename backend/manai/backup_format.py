@@ -10,6 +10,12 @@ from pathlib import Path, PureWindowsPath
 import re
 import stat
 import tempfile
+from urllib.parse import urlsplit
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 from .metrics import checksum
 
@@ -134,6 +140,10 @@ def _read_json(path: Path, label: str):
 
 
 def _write_json(path: Path, data) -> None:
+    _write_json_file(path, data, replace=True)
+
+
+def _write_json_file(path: Path, data, *, replace: bool) -> None:
     text = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     temporary = None
     try:
@@ -142,13 +152,65 @@ def _write_json(path: Path, data) -> None:
         handle, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
         with os.fdopen(handle, "w", encoding="utf8", newline="\n") as stream:
             stream.write(text)
-        os.replace(temporary, path)
+        if replace:
+            os.replace(temporary, path)
+        else:
+            try:
+                os.link(temporary, path)
+            except FileExistsError as error:
+                raise BackupError(f"{path.name} 已存在，不能覆盖") from error
+        temporary_path = Path(temporary)
+        temporary_path.unlink(missing_ok=True)
+        temporary = None
     except OSError as error:
         raise BackupError(f"无法写入 {path.name}: {error}") from error
     finally:
         if temporary:
             with _file_errors(temporary):
                 Path(temporary).unlink(missing_ok=True)
+
+
+@contextmanager
+def _storage_lock(storage: Path):
+    storage = Path(storage)
+    lock_path = storage / ".index.lock"
+    handle = None
+    try:
+        with _file_errors(lock_path):
+            storage.mkdir(parents=True, exist_ok=True)
+            _check(not _is_reparse(storage), f"存储目录不能是符号链接或联接 {storage}")
+            _check(not _is_reparse(lock_path), f"{lock_path.name} 不能是符号链接或联接")
+            handle = lock_path.open("a+b")
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    except OSError as error:
+        if handle is not None:
+            handle.close()
+        raise BackupError(f"无法锁定 {lock_path}: {error}") from error
+    except BaseException:
+        if handle is not None:
+            handle.close()
+        raise
+
+    try:
+        yield
+    finally:
+        if handle is not None:
+            try:
+                if os.name == "nt":
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            finally:
+                handle.close()
 
 
 def _check_root(root: Path) -> None:
@@ -229,6 +291,15 @@ def _validate_commit(value) -> dict:
     _check(remote is None or isinstance(remote, str), "远端必须是文本或空值")
     if isinstance(remote, str):
         remote = _text(remote, "远端")
+        try:
+            parsed = urlsplit(remote)
+        except ValueError as error:
+            raise BackupError(f"远端地址无效 {remote}") from error
+        _check(
+            parsed.password is None
+            and not (parsed.scheme.lower() in {"http", "https", "ftp"} and parsed.username is not None),
+            "远端地址不能包含凭据",
+        )
     dirty = value.get("dirty")
     _check(type(dirty) is bool, "工作树状态必须是布尔值")
     return {"head": head, "branch": branch, "remote": remote, "dirty": dirty}
@@ -350,7 +421,7 @@ def build_manifest(root: Path, *, version_id: str, created_at: str, commit: dict
         "counts": _counts(paths),
         "files": files,
     }
-    _write_json(root / MANIFEST_NAME, manifest)
+    _write_json_file(root / MANIFEST_NAME, manifest, replace=False)
     return manifest
 
 
@@ -404,7 +475,7 @@ def write_verification(root: Path, *, verified_at: str, checks: list[str]) -> di
         },
         manifest["version"],
     )
-    _write_json(root / VERIFICATION_NAME, record)
+    _write_json_file(root / VERIFICATION_NAME, record, replace=False)
     return record
 
 
@@ -474,13 +545,15 @@ def read_index(storage: Path) -> dict:
 
 def write_index(storage: Path, index: dict) -> dict:
     storage = Path(storage)
-    _check(not _is_reparse(storage), f"存储目录不能是符号链接或联接 {storage}")
-    normalized = validate_index(index)
-    if _present(storage / INDEX_NAME):
-        history = read_index(storage)["versions"]
-        _check(normalized["versions"][:len(history)] == history, "index.json 必须按原顺序保留全部成功版本")
-    _write_json(storage / INDEX_NAME, normalized)
-    return normalized
+    with _storage_lock(storage):
+        normalized = validate_index(index)
+        for version in normalized["versions"]:
+            validate_version(storage / "versions" / version)
+        if _present(storage / INDEX_NAME):
+            history = read_index(storage)["versions"]
+            _check(normalized["versions"][:len(history)] == history, "index.json 必须按原顺序保留全部成功版本")
+        _write_json(storage / INDEX_NAME, normalized)
+        return normalized
 
 
 def promote_success(index: dict, version_id: str, verification: dict) -> dict:
