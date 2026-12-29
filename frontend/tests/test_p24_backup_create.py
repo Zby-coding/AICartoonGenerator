@@ -196,9 +196,12 @@ class BackupCreateTest(unittest.TestCase):
         for name in ("model.safetensors", "Cookies", "Login Data", "pytorch_model.bin",
                      "Login Data For Account", "python311.dll", "model.weights.h5", "logins-backup.json",
                      "model.keras", "signons.sqlite", "libpython3.11.so.1.0",
-                     "yolov3.weights", "model.ckpt.data-00000-of-00001"):
+                     "yolov3.weights", "model.ckpt.data-00000-of-00001",
+                     "ckpt-1.data-00000-of-00001", "variables/variables.data-00000-of-00001",
+                     "model.ckpt-1000.data-00000-of-00001"):
             with self.subTest(name):
                 path = self.package / name
+                path.parent.mkdir(exist_ok=True)
                 path.write_bytes(b"private")
                 record = dict(path=name, size=7, sha256=delivery.sha256(path))
                 manifest.write_text(json.dumps({**data, "files": data["files"] + [record]}))
@@ -263,8 +266,9 @@ class BackupCreateTest(unittest.TestCase):
                            check=True, capture_output=True)
         else:
             nested.chmod(0o755)
-        with self.assertRaisesRegex(ValueError, "权限"):
+        with self.assertRaisesRegex(ValueError, "权限") as failure:
             self.create()
+        self.assertIn(str(nested), str(failure.exception))
         self.assertEqual(fmt.read_index(self.store), index)
         fmt.validate_version(first)
 

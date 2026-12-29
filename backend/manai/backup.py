@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory, mkdtemp
@@ -15,6 +16,8 @@ from .backup_format import BackupError
 
 _PRIVATE_DIRECTORIES = r"""
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+trap { [Console]::Write($raw); exit 1 }
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $sid = [Security.Principal.SecurityIdentifier]
 $modify = [Security.AccessControl.FileSystemRights]::Modify
@@ -23,7 +26,7 @@ foreach ($raw in ($env:MANAI_PRIVATE_DIRS -split "`n")) {
     if (!$raw) { continue }
     $dir = [IO.DirectoryInfo]::new($raw)
     if (!$dir.Exists) {
-        if (!$create) { exit 1 }
+        if (!$create) { throw 'Missing directory' }
         $acl = [Security.AccessControl.DirectorySecurity]::new()
         $acl.SetOwner($user)
         $acl.SetAccessRuleProtection($true, $false)
@@ -32,16 +35,16 @@ foreach ($raw in ($env:MANAI_PRIVATE_DIRS -split "`n")) {
         $dir.Create($acl)
     }
     $acl = $dir.GetAccessControl()
-    if ($acl.GetOwner($sid) -ne $user) { exit 1 }
+    if ($acl.GetOwner($sid) -ne $user) { throw 'Unexpected owner' }
     $inherit = $false
     foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
         if ($rule.AccessControlType -eq 'Allow') {
-            if ($rule.IdentityReference -ne $user) { exit 1 }
+            if ($rule.IdentityReference -ne $user) { throw 'Unexpected access' }
             if ($rule.InheritanceFlags -eq 3 -and $rule.PropagationFlags -eq 0 -and
                 ($rule.FileSystemRights -band $modify) -eq $modify) { $inherit = $true }
         }
     }
-    if (!$inherit) { exit 1 }
+    if (!$inherit) { throw 'Missing inherited access' }
 }
 """
 
@@ -55,6 +58,7 @@ def _prohibited(name):
     filename = name.rsplit("/", 1)[-1].lower()
     return (Path(filename).suffix in _PROHIBITED_SUFFIXES
             or ".ckpt." in filename
+            or re.search(r"\.data-[0-9]+-of-[0-9]+$", filename) is not None
             or ".so." in filename
             or filename.startswith(("login data", "cookies-", "cookies.sqlite", "signons.sqlite", "libpython"))
             or filename in _PROHIBITED_NAMES)
@@ -84,7 +88,8 @@ def _private_directories(paths, *, create=False):
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PRIVATE_DIRECTORIES],
             env=env, capture_output=True)
         if result.returncode:
-            raise BackupError(f"无法创建或验证目录权限，仅允许当前用户访问 {paths[0]}")
+            failed = result.stdout.decode("utf8", errors="replace") or paths[0]
+            raise BackupError(f"无法创建或验证目录权限，仅允许当前用户访问 {failed}")
     else:
         for path in paths:
             if create:
