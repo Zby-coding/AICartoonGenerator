@@ -58,3 +58,15 @@ Non-blocking findings：
 - `backend/manai/backup_format.py:327` `build_manifest` 构建 `files` 时已对全部载荷执行 `checksum`，随后 `validate_manifest` 再次逐文件 `stat` + `checksum`，完整备份会读取两遍全部文件；应避免重复哈希。
 - `backend/manai/backup_format.py:91` `_safe_path` 接受 Windows 尾点别名路径（如 `delivery/foo.`，在本机 Windows 上实际打开 `delivery/foo`）及保留设备名；建议按平台规范化拒绝。
 - `frontend/tests/test_p24_backup_format.py:76` 缺少“不可覆盖”回归测试：`build_manifest` 拒绝已存在 `backup-manifest.json`/`verification.json`、`write_verification` 拒绝已存在 `verification.json` 均未被测试覆盖。
+
+## Implementation Report — Claude 评审跟进
+
+- 分支 `codex/p24/01-backup-format`，评审起点 `c22c0e4`，修复提交 `abf1eef`。变更文件为 `backend/manai/backup_format.py` 和 `frontend/tests/test_p24_backup_format.py`。
+- 阻断 1 — 原实现已先扫描目录。本次把实际路径与清单的完整比对提前到读取载荷之前，逐项确认解析路径位于版本目录内。真实 Windows 联接及未扫描路径均在打开载荷前被拒绝。
+- 阻断 2 — 读取验证记录与校验完整版本共用目录名和工作树检查。已有验证记录也不能让脏工作树通过。
+- 阻断 3 — 清单、提交、文件记录、验证记录和索引严格校验字段。提交必须显式提供 `remote`，允许值为 `null`。
+- 阻断 4 — 目录创建、扫描、文件状态和摘要读取失败以带路径的 `BackupError` 报告，保留原始异常。
+- 阻断 5 — 写索引前校验磁盘历史。拒绝清空、截断、重排或覆盖损坏索引，失败时保留原文件。
+- 非阻断 1～3 — 构建时每份载荷只读一次，后续独立验证仍重新计算摘要。拒绝 Windows 尾点、尾空格和保留设备名。补测已有清单或验证记录时不可覆盖。
+- 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`，23 项通过，无跳过。`npm run check`、`npm run check:docs`（6 份文档、18 个脚本）、`npm run build` 均通过。`npm run test:p23` 15 项通过。`npm run test:p22` 68 项单元测试、11 项媒体测试及浏览器冒烟（fixture only）通过。
+- `git diff --cached --check` 通过。对 `git diff c22c0e4...abf1eef` 做双轴复查，Standards 和 Spec 均无新增问题。未改 CLI 或执行真实资产演练。索引写入按单写者场景验证，多进程同时更新仍有丢失更新的风险。待 Claude 复审。
