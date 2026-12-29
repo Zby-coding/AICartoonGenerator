@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -27,6 +29,7 @@ from manai.backup_format import (  # noqa: E402
     write_index,
     write_verification,
 )
+import manai.backup_format as backup_format  # noqa: E402
 
 
 IMAGE_NAMES = ("anime", "cards", "film", "keyart")
@@ -117,6 +120,44 @@ class BackupManifestTest(unittest.TestCase):
                     build_manifest(root, version_id="v2", created_at=manifest["created_at"], commit=COMMIT)
                 self.assertEqual(existing.read_bytes(), before)
                 existing.unlink()
+
+    def test_existing_metadata_cannot_be_overwritten_after_presence_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v1"
+            manifest, verification = make_version(root)
+            metadata = root / "backup-manifest.json"
+            record = root / "verification.json"
+            manifest_before = metadata.read_bytes()
+            record_before = record.read_bytes()
+            with patch.object(backup_format, "_present", return_value=False):
+                with self.assertRaisesRegex(BackupError, "已存在"):
+                    build_manifest(
+                        root,
+                        version_id="v2",
+                        created_at=manifest["created_at"],
+                        commit=COMMIT,
+                    )
+                with self.assertRaisesRegex(BackupError, "已存在"):
+                    write_verification(
+                        root,
+                        verified_at=verification["verified_at"],
+                        checks=verification["checks"],
+                    )
+            self.assertEqual(metadata.read_bytes(), manifest_before)
+            self.assertEqual(record.read_bytes(), record_before)
+
+    def test_rejects_credential_bearing_remote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for number, remote in enumerate((
+                "https://token@example.com/repo.git",
+                "https://user:secret@example.com/repo.git",
+                "ssh://user:secret@example.com/repo.git",
+            ), 1):
+                root = Path(tmp) / f"v{number}"
+                with self.subTest(remote=remote), patch.dict(COMMIT, {"remote": remote}):
+                    with self.assertRaisesRegex(BackupError, "凭据"):
+                        make_version(root, verify=False)
+                    self.assertFalse((root / "backup-manifest.json").exists())
 
     def test_builds_fixed_version_layout_and_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -261,7 +302,7 @@ class BackupManifestTest(unittest.TestCase):
             with patch.object(Path, "open", side_effect=FileNotFoundError("gone")):
                 with self.assertRaisesRegex(BackupError, "code/repo.bundle"):
                     validate_manifest(manifest, root)
-            with self.assertRaisesRegex(BackupError, "index.json"):
+            with self.assertRaisesRegex(BackupError, "index"):
                 write_index(root / "code/repo.bundle/storage", new_index())
 
     def test_rejects_symlink_in_version_tree(self):
@@ -381,6 +422,8 @@ class BackupIndexTest(unittest.TestCase):
     def test_index_writes_preserve_success_history_in_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             storage = Path(tmp) / "storage"
+            make_version(storage / "versions" / "v1", "v1")
+            make_version(storage / "versions" / "v2", "v2")
             first = dict(new_index(), versions=["v1"], current="v1")
             second = dict(first, versions=["v1", "v2"], previous="v1", current="v2")
             write_index(storage, first)
@@ -395,8 +438,8 @@ class BackupIndexTest(unittest.TestCase):
     def test_first_and_consecutive_success_advance_current_and_previous(self):
         with tempfile.TemporaryDirectory() as tmp:
             storage = Path(tmp) / "storage"
-            first_manifest, first_verification = make_version(Path(tmp) / "v1", "v1")
-            second_manifest, second_verification = make_version(Path(tmp) / "v2", "v2")
+            first_manifest, first_verification = make_version(storage / "versions" / "v1", "v1")
+            second_manifest, second_verification = make_version(storage / "versions" / "v2", "v2")
             initial = new_index()
 
             after_first = promote_success(initial, "v1", first_verification)
@@ -415,6 +458,66 @@ class BackupIndexTest(unittest.TestCase):
             self.assertEqual(read_index(storage), after_second)
             self.assertEqual(first_manifest["version"], "v1")
             self.assertEqual(second_manifest["version"], "v2")
+
+    def test_index_cannot_register_an_unverified_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp) / "storage"
+            unverified = dict(new_index(), versions=["v1"], current="v1")
+            with self.assertRaises(BackupError):
+                write_index(storage, unverified)
+            self.assertFalse((storage / "index.json").exists())
+
+            make_version(storage / "versions" / "v1", "v1", verify=False)
+            with self.assertRaises(BackupError):
+                write_index(storage, unverified)
+            self.assertFalse((storage / "index.json").exists())
+
+    def test_concurrent_index_writers_cannot_silently_drop_a_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp) / "storage"
+            for version in ("v1", "v2", "v3"):
+                make_version(storage / "versions" / version, version)
+            first = dict(new_index(), versions=["v1"], current="v1")
+            write_index(storage, first)
+
+            original = backup_format.read_index
+            entered = 0
+            entered_lock = threading.Lock()
+
+            def delayed_read(path):
+                nonlocal entered
+                with entered_lock:
+                    entered += 1
+                    delay = entered == 1
+                if delay:
+                    time.sleep(0.2)
+                return original(path)
+
+            errors = []
+            successes = []
+
+            def publish(version):
+                index = {
+                    "format": 1,
+                    "current": version,
+                    "previous": "v1",
+                    "versions": ["v1", version],
+                }
+                try:
+                    successes.append(write_index(storage, index)["current"])
+                except BackupError as error:
+                    errors.append(error)
+
+            with patch.object(backup_format, "read_index", side_effect=delayed_read):
+                workers = [threading.Thread(target=publish, args=(version,)) for version in ("v2", "v3")]
+                for worker in workers:
+                    worker.start()
+                for worker in workers:
+                    worker.join()
+
+            self.assertEqual(len(successes), 1)
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(read_index(storage)["versions"], ["v1", successes[0]])
 
     def test_failed_verification_does_not_advance_index(self):
         with tempfile.TemporaryDirectory() as tmp:
