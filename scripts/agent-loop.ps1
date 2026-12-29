@@ -517,11 +517,20 @@ Claude review:
         }
         Write-Utf8 -Path (Join-Path $logDir "codex-round-$round-prompt.txt") -Text $codexPrompt
 
-        $codexRun = Invoke-AgentCommand `
-            -Executable $codex `
-            -Arguments @('exec', '--sandbox', 'workspace-write', '--color', 'never', '--cd', $worktreePath, '-') `
-            -Prompt $codexPrompt `
-            -LogPath (Join-Path $logDir "codex-round-$round.log")
+        # workspace-write blocks linked-worktree Git metadata writes; respect the configured Codex sandbox.
+        $previousCodexApiKey = $env:CODEX_API_KEY
+        try {
+            Remove-Item Env:CODEX_API_KEY -ErrorAction SilentlyContinue
+            $codexRun = Invoke-AgentCommand `
+                -Executable $codex `
+                -Arguments @('exec', '--color', 'never', '--cd', $worktreePath, '-') `
+                -Prompt $codexPrompt `
+                -LogPath (Join-Path $logDir "codex-round-$round.log")
+        } finally {
+            if ($null -ne $previousCodexApiKey) {
+                $env:CODEX_API_KEY = $previousCodexApiKey
+            }
+        }
         if ($codexRun.ExitCode -ne 0) {
             throw "Codex failed with exit code $($codexRun.ExitCode) in round $round"
         }
