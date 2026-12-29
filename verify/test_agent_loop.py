@@ -70,6 +70,7 @@ if (Test-Path -LiteralPath $count_file) { $count = [int](Get-Content -LiteralPat
 $count++
 [IO.File]::WriteAllText($count_file, "$count")
 [IO.File]::WriteAllText((Join-Path $state "codex-prompt-$count.txt"), $prompt)
+[IO.File]::WriteAllText((Join-Path $state "codex-args-$count.txt"), ($args -join "`n"))
 $cd_index = [Array]::IndexOf($args, '--cd')
 if ($cd_index -lt 0) { throw 'missing --cd' }
 $worktree = $args[$cd_index + 1]
@@ -103,6 +104,12 @@ try {
 - Commands run: agent-loop unittest
 - Risks: none
 "@
+        if ($env:AGENT_TEST_CHECK_RECORD_REPORT -eq '1') {
+            $report = $report.Replace(
+                '- Commands run: agent-loop unittest',
+                "### 检查记录`n`n- unittest: 15 passed"
+            )
+        }
     }
     $encoding = New-Object System.Text.UTF8Encoding($false)
     [IO.File]::WriteAllText($ticket, $ticketText + $report, $encoding)
@@ -138,7 +145,7 @@ try {
 Write-Output "codex round $count"
 exit 0
 """.lstrip(),
-            "utf8",
+            "utf-8-sig",
         )
 
     def write_claude_stub(self):
@@ -182,7 +189,7 @@ if ($verdict -eq 'CHANGES_REQUESTED') {
 }
 exit 0
 """.lstrip(),
-            "utf8",
+            "utf-8-sig",
         )
 
     def run_loop(self, verdicts="APPROVED", extra_env=None, ticket=".scratch/demo/issues/01-add-widget.md"):
@@ -324,6 +331,24 @@ exit 0
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("required evidence", result.stderr.lower())
         self.assertFalse((self.state / "claude-count.txt").exists())
+
+    def test_implementation_report_accepts_chinese_check_record(self):
+        result = self.run_loop(extra_env={"AGENT_TEST_CHECK_RECORD_REPORT": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        ticket_text = (
+            self.root
+            / "repo-worktrees"
+            / "codex-demo-01-add-widget"
+            / ".scratch/demo/issues/01-add-widget.md"
+        ).read_text("utf8")
+        self.assertIn("### 检查记录", ticket_text)
+
+    def test_codex_uses_explicit_full_access_for_implementation_and_rework(self):
+        result = self.run_loop("CHANGES_REQUESTED,APPROVED")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for round_number in (1, 2):
+            args = (self.state / f"codex-args-{round_number}.txt").read_text("utf8")
+            self.assertIn("--sandbox\ndanger-full-access", args)
 
     def test_stale_status_in_comments_is_ignored(self):
         ticket = self.repo / ".scratch" / "demo" / "issues" / "01-add-widget.md"

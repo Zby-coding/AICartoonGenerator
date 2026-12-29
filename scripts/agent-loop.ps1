@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Run one ready ticket through Codex implementation, Claude review, and Codex rework.
 
@@ -223,7 +223,7 @@ function Assert-ImplementationReport {
         branch = '(?i)(?:branch|分支)'
         commit = '(?i)(?:commit|提交)'
         files = '(?i)(?:changed files|files changed|变更文件|修改文件)'
-        commands = '(?i)(?:commands? run|checks? run|执行结果|测试结果|运行.*命令)'
+        commands = '(?i)(?:commands? run|checks? run|执行结果|测试结果|检查记录|验证记录|检查结果|验证结果|运行.*命令)'
         risks = '(?i)(?:deviations?|risks?|open questions?|偏差|风险|待决|未决|边界)'
     }
     foreach ($entry in $requirements.GetEnumerator()) {
@@ -517,9 +517,10 @@ Claude review:
         }
         Write-Utf8 -Path (Join-Path $logDir "codex-round-$round-prompt.txt") -Text $codexPrompt
 
+        # Linked-worktree Git metadata is outside the workspace; workspace-write blocks commits.
         $codexRun = Invoke-AgentCommand `
             -Executable $codex `
-            -Arguments @('exec', '--sandbox', 'workspace-write', '--color', 'never', '--cd', $worktreePath, '-') `
+            -Arguments @('exec', '--sandbox', 'danger-full-access', '--color', 'never', '--cd', $worktreePath, '-') `
             -Prompt $codexPrompt `
             -LogPath (Join-Path $logDir "codex-round-$round.log")
         if ($codexRun.ExitCode -ne 0) {
