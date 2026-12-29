@@ -70,3 +70,15 @@ Blocking findings:
 ### 边界与风险
 
 无范围偏差或待决问题。索引替换后的异常仍会向调用方报告，已登记版本保留。禁入检查依据文件名和扩展名，无法识别伪装内容。未执行工单 05 的真实九项目演练。
+
+## Review — Claude Code (round 2)
+
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+1. **[High] Failed creation can still advance both pointers.** `backend/manai/backup.py:189–194` rethrows exceptions after successful index replacement, reporting failure despite advancing current and previous versions. `frontend/tests/test_p24_backup_create.py:86–101` explicitly expects this inconsistent outcome. Treat confirmed index publication as successful completion and update the regression test. Violates ticket line 18 and P2.4 §4.4.
+
+2. **[High] Storage can invalidate an existing successful backup.** `backend/manai/backup.py:135–146` accepts an existing private version directory as `--storage`. Creation writes nested storage files inside that immutable version, causing subsequent manifest validation to reject unregistered files. Reject storage inside existing version directories before writing anything. Add regression coverage confirming the original version remains valid. Violates P2.4 §4.3.
+
+3. **[High] Prohibited delivery payloads remain accepted.** `backend/manai/backup.py:74–82,153–156` permits conventional Keras `model.weights.h5` and Firefox `logins-backup.json` files. Correctly registered files are copied and hashed. Reject these prohibited payloads before reading or copying their contents and add regression coverage. Violates ticket line 16 and P2.4 §4.6.
