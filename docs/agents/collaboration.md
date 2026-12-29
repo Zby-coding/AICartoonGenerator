@@ -37,3 +37,16 @@ Codex appends an `## Implementation Report` under the ticket's `## Comments` wit
 
 - Codex works in its own git worktree and branch. Claude reads and reviews that branch while keeping its own worktree on the base branch.
 - One implementer owns a ticket at a time. Ticket comments and commits are the shared state; agents do not rely on chat context carried between harnesses.
+
+## Local automation
+
+After committing a ready ticket to `main`, run this command from the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/agent-loop.ps1 `
+  -Ticket .scratch/<feature>/issues/<NN>-<slug>.md
+```
+
+The script creates `codex/<feature>/<NN>-<slug>` in the sibling `<repo>-worktrees` directory. It runs Codex with `codex exec`, asks Claude to review the committed branch without editing, and returns blocking findings to Codex until Claude outputs `AGENT_LOOP_VERDICT: APPROVED`. A missing or malformed verdict fails the run.
+
+Prompts, agent output, reviews, and `result.json` are stored under `<repo>-worktrees/agent-logs/`. The default limit is three implementation/review rounds and can be changed with `-MaxRounds`. The script stops after approval and never merges; merge remains an explicit Claude/user step.
