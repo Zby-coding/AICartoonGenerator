@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -187,6 +188,41 @@ class BackupManifestTest(unittest.TestCase):
                 validate_manifest(manifest, root)
             self.assertIn("符号链接", str(caught.exception))
 
+    def test_rejects_windows_junction_in_version_tree(self):
+        if os.name != "nt":
+            self.skipTest("Windows junction test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v1"
+            manifest, _ = make_version(root)
+            outside = Path(tmp) / "outside"
+            write(outside / "secret.txt", b"secret")
+            link = root / "frontend/art/linked"
+            result = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if result.returncode:
+                self.skipTest(result.stdout + result.stderr)
+            try:
+                with self.assertRaises(BackupError) as caught:
+                    validate_manifest(manifest, root)
+                self.assertIn("符号链接", str(caught.exception))
+            finally:
+                os.rmdir(link)
+
+    def test_version_directory_name_matches_manifest_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v2"
+            make_version(root, "v1")
+            with self.assertRaises(BackupError) as caught:
+                validate_version(root)
+            self.assertIn("目录", str(caught.exception))
+            with self.assertRaises(BackupError):
+                read_verification(root)
+
     def test_success_requires_clean_commit_and_passed_verification(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "v1"
@@ -200,10 +236,39 @@ class BackupManifestTest(unittest.TestCase):
             self.assertIn("工作树", str(caught.exception))
 
             root = Path(tmp) / "v2"
-            make_version(root, verify=False)
+            make_version(root, "v2", verify=False)
             with self.assertRaises(BackupError) as caught:
                 validate_version(root)
             self.assertIn("verification.json", str(caught.exception))
+
+    def test_verification_requires_digest_restore_checks_and_timestamp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v1"
+            make_version(root, verify=False)
+            with self.assertRaises(BackupError) as caught:
+                write_verification(
+                    root,
+                    verified_at="2026-12-29T06:46:00Z",
+                    checks=["manifest", "files"],
+                )
+            self.assertIn("restore", str(caught.exception))
+            with self.assertRaises(BackupError) as caught:
+                write_verification(
+                    root,
+                    verified_at="not-a-time",
+                    checks=["manifest", "files", "restore"],
+                )
+            self.assertIn("验证时间", str(caught.exception))
+
+    def test_manifest_timestamp_must_be_iso_with_timezone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v1"
+            manifest, _ = make_version(root)
+            changed = deepcopy(manifest)
+            changed["created_at"] = "not-a-time"
+            with self.assertRaises(BackupError) as caught:
+                validate_manifest(changed, root)
+            self.assertIn("创建时间", str(caught.exception))
 
 
 class BackupIndexTest(unittest.TestCase):
@@ -268,6 +333,29 @@ class BackupIndexTest(unittest.TestCase):
         }
         with self.assertRaises(BackupError):
             validate_index(bad)
+
+    def test_index_rejects_case_insensitive_duplicate_versions(self):
+        bad = {
+            "format": 1,
+            "current": "V1",
+            "previous": "v1",
+            "versions": ["v1", "V1"],
+        }
+        with self.assertRaises(BackupError) as caught:
+            validate_index(bad)
+        self.assertIn("重复", str(caught.exception))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _, verification = make_version(Path(tmp) / "V1", "V1")
+            index = {
+                "format": 1,
+                "current": "v1",
+                "previous": None,
+                "versions": ["v1"],
+            }
+            with self.assertRaises(BackupError) as caught:
+                promote_success(index, "V1", verification)
+            self.assertIn("重复", str(caught.exception))
 
     def test_read_index_rejects_missing_or_corrupt_file(self):
         with tempfile.TemporaryDirectory() as tmp:
