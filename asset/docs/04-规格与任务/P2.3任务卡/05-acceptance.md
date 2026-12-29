@@ -4,13 +4,13 @@
 
 **Blocked by**　01、02、03、04
 
-**Status:** local-done（GitHub Actions 待推送后确认）
+**Status:** done
 
 **定稿依据**　P2.3 §5、§7
 
 ## 验收标准
 
-- [ ] GitHub Actions 在 `windows-latest` 跑通 `check`、`build`、`check:docs`、`test:p22`。本地等价步骤已通过；远端工作流尚未触发。
+- [x] GitHub Actions 在 `windows-latest` 跑通 `check`、`build`、`check:docs`、`test:p22`。远端作业 `check` 已通过（run `52441009455`，2026-12-29 03:32:52 UTC）。
 - [x] 真实交付包复制到仓库外临时目录，用全新浏览器配置打开对照页：31 条原片、5 份旧成片、评分页与候选原因可达，无越界引用。
 - [x] 本地钩子安装后能拦住临时类型错误，恢复后通过。
 - [x] 全量回归：`npm run test:p22`、`npm run build` 通过。
