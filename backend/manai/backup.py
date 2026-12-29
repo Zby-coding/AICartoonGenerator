@@ -13,36 +13,40 @@ from zipfile import is_zipfile
 from . import archive, backup_format as fmt, delivery
 from .backup_format import BackupError
 
-_PRIVATE_DIRECTORY = r"""
+_PRIVATE_DIRECTORIES = r"""
 $ErrorActionPreference = 'Stop'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$dir = [IO.DirectoryInfo]::new($env:MANAI_PRIVATE_DIR)
-if (!$dir.Exists) {
-    if ($env:MANAI_PRIVATE_EXISTING -eq '1') { exit 1 }
-    $acl = [Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetOwner($user)
-    $acl.SetAccessRuleProtection($true, $false)
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-        $user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
-    $dir.Create($acl)
-}
-$acl = $dir.GetAccessControl()
 $sid = [Security.Principal.SecurityIdentifier]
-if ($acl.GetOwner($sid) -ne $user) { exit 1 }
-$inherit = $false
 $modify = [Security.AccessControl.FileSystemRights]::Modify
-foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
-    if ($rule.AccessControlType -eq 'Allow') {
-        if ($rule.IdentityReference -ne $user) { exit 1 }
-        if ($rule.InheritanceFlags -eq 3 -and $rule.PropagationFlags -eq 0 -and
-            ($rule.FileSystemRights -band $modify) -eq $modify) { $inherit = $true }
+$create = $env:MANAI_PRIVATE_CREATE -eq '1'
+foreach ($raw in ($env:MANAI_PRIVATE_DIRS -split "`n")) {
+    if (!$raw) { continue }
+    $dir = [IO.DirectoryInfo]::new($raw)
+    if (!$dir.Exists) {
+        if (!$create) { exit 1 }
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetOwner($user)
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        $dir.Create($acl)
     }
+    $acl = $dir.GetAccessControl()
+    if ($acl.GetOwner($sid) -ne $user) { exit 1 }
+    $inherit = $false
+    foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+        if ($rule.AccessControlType -eq 'Allow') {
+            if ($rule.IdentityReference -ne $user) { exit 1 }
+            if ($rule.InheritanceFlags -eq 3 -and $rule.PropagationFlags -eq 0 -and
+                ($rule.FileSystemRights -band $modify) -eq $modify) { $inherit = $true }
+        }
+    }
+    if (!$inherit) { exit 1 }
 }
-if (!$inherit) { exit 1 }
 """
 
 _PROHIBITED_SUFFIXES = {".safetensors", ".ckpt", ".pth", ".pt", ".gguf", ".onnx", ".h5",
-                        ".keras", ".bin", ".dll", ".exe", ".pyd", ".so", ".dylib"}
+                        ".keras", ".weights", ".bin", ".dll", ".exe", ".pyd", ".so", ".dylib"}
 _PROHIBITED_NAMES = {"cookies", "signons.sqlite", "logins.json", "logins-backup.json",
                      "key4.db", "local state"}
 
@@ -50,6 +54,7 @@ _PROHIBITED_NAMES = {"cookies", "signons.sqlite", "logins.json", "logins-backup.
 def _prohibited(name):
     filename = name.rsplit("/", 1)[-1].lower()
     return (Path(filename).suffix in _PROHIBITED_SUFFIXES
+            or ".ckpt." in filename
             or ".so." in filename
             or filename.startswith(("login data", "cookies-", "cookies.sqlite", "signons.sqlite", "libpython"))
             or filename in _PROHIBITED_NAMES)
@@ -57,36 +62,55 @@ def _prohibited(name):
 
 def _check_history(root):
     result = subprocess.run(
-        ["git", "-c", "core.quotePath=false", "rev-list", "--objects", "HEAD"],
+        ["git", "-c", "core.quotePath=false", "log", "--no-renames", "--root", "-m",
+         "--format=", "--name-only", "-z", "HEAD"],
         cwd=root, capture_output=True, text=True, encoding="utf8", errors="replace")
     if result.returncode:
         raise BackupError(f"无法检查 Git 历史 {root}: {result.stderr.strip()}")
-    for line in result.stdout.splitlines():
-        _, _, path = line.partition(" ")
+    for path in result.stdout.split("\0"):
         if path and _prohibited(path):
             raise BackupError(f"Git 历史包含禁止入库的模型权重、运行库或浏览器凭据 {path}")
 
 
-def _private_directory(path, *, create=True):
-    if fmt._is_reparse(path):
-        raise BackupError(f"存储目录不能是符号链接或联接 {path}")
+def _private_directories(paths, *, create=False):
+    paths = [Path(path) for path in paths]
+    for path in paths:
+        if fmt._is_reparse(path):
+            raise BackupError(f"存储目录不能是符号链接或联接 {path}")
     if os.name == "nt":
-        env = {**os.environ, "MANAI_PRIVATE_DIR": str(path)}
-        if not create:
-            env["MANAI_PRIVATE_EXISTING"] = "1"
+        env = {**os.environ, "MANAI_PRIVATE_DIRS": "\n".join(str(path) for path in paths),
+               "MANAI_PRIVATE_CREATE": "1" if create else "0"}
         result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PRIVATE_DIRECTORY],
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PRIVATE_DIRECTORIES],
             env=env, capture_output=True)
         if result.returncode:
-            raise BackupError(f"无法创建或验证目录权限，仅允许当前用户访问 {path}")
+            raise BackupError(f"无法创建或验证目录权限，仅允许当前用户访问 {paths[0]}")
     else:
-        if create:
-            path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not path.is_dir():
-            raise BackupError(f"目录不存在 {path}")
-        info = path.stat()
-        if info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise BackupError(f"目录权限必须仅允许当前用户访问 {path}")
+        for path in paths:
+            if create:
+                path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not path.is_dir():
+                raise BackupError(f"目录不存在 {path}")
+            info = path.stat()
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise BackupError(f"目录权限必须仅允许当前用户访问 {path}")
+
+
+def _version_directories(root):
+    if not root.is_dir():
+        return [root]
+    found = [root]
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    path = Path(entry.path)
+                    found.append(path)
+                    if not fmt._is_reparse(path):
+                        stack.append(path)
+    return found
 
 
 def _git(root, *args):
@@ -170,17 +194,16 @@ def create(library: Path, package: Path, storage: Path, *, root=delivery.REPO) -
     _check_history(root)
     storage = storage.absolute()
     versions = storage / "versions"
-    _private_directory(storage)
-    _private_directory(versions)
+    _private_directories([storage, versions], create=True)
     index = fmt.read_index(storage) if fmt._present(storage / fmt.INDEX_NAME) else fmt.new_index()
     for version in index["versions"]:
-        _private_directory(versions / version, create=False)
+        _private_directories(_version_directories(versions / version), create=False)
     now = datetime.now(timezone.utc)
     version = now.strftime("%Y%m%dT%H%M%SZ-") + uuid4().hex
     target = versions / version
     stage = Path(mkdtemp(dir=storage, prefix=".stage-"))
     try:
-        _private_directory(stage)
+        _private_directories([stage], create=True)
         (stage / fmt.LIBRARY_FILE).parent.mkdir()
         shutil.copyfile(library, stage / fmt.LIBRARY_FILE)
         if delivery.sha256(library) != delivery.sha256(stage / fmt.LIBRARY_FILE):

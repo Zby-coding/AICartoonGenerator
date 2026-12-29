@@ -195,7 +195,8 @@ class BackupCreateTest(unittest.TestCase):
         data = delivery.read_json(manifest)
         for name in ("model.safetensors", "Cookies", "Login Data", "pytorch_model.bin",
                      "Login Data For Account", "python311.dll", "model.weights.h5", "logins-backup.json",
-                     "model.keras", "signons.sqlite", "libpython3.11.so.1.0"):
+                     "model.keras", "signons.sqlite", "libpython3.11.so.1.0",
+                     "yolov3.weights", "model.ckpt.data-00000-of-00001"):
             with self.subTest(name):
                 path = self.package / name
                 path.write_bytes(b"private")
@@ -214,14 +215,31 @@ class BackupCreateTest(unittest.TestCase):
         (self.repo / "model.safetensors").write_bytes(b"weights")
         self.git("add", "model.safetensors")
         self.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "add weights")
-        (self.repo / "model.safetensors").unlink()
-        self.git("add", "-u")
-        self.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "remove weights")
+        (self.repo / "model.safetensors").rename(self.repo / "assets.dat")
+        self.git("add", "--", "model.safetensors", "assets.dat")
+        self.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "rename weights")
         with self.assertRaisesRegex(ValueError, "model.safetensors"):
             self.create()
         self.assertEqual(fmt.read_index(self.store), index)
         self.assertEqual(set((self.store / "versions").iterdir()), {first})
         fmt.validate_version(first)
+
+    def test_prohibited_file_introduced_by_merge_is_rejected(self):
+        base = self.git("branch", "--show-current")
+        self.git("checkout", "-qb", "side")
+        (self.repo / "side.txt").write_text("side")
+        self.git("add", "side.txt")
+        self.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "side")
+        self.git("checkout", "-q", base)
+        (self.repo / "base.txt").write_text("base")
+        self.git("add", "base.txt")
+        self.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "base")
+        self.git("merge", "--no-ff", "--no-commit", "side")
+        (self.repo / "model.safetensors").write_bytes(b"weights")
+        self.git("add", "model.safetensors")
+        self.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "merge")
+        with self.assertRaisesRegex(ValueError, "model.safetensors"):
+            self.create()
 
     def test_existing_version_permissions_are_revalidated(self):
         first = self.create()
@@ -231,6 +249,20 @@ class BackupCreateTest(unittest.TestCase):
                            check=True, capture_output=True)
         else:
             first.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "权限"):
+            self.create()
+        self.assertEqual(fmt.read_index(self.store), index)
+        fmt.validate_version(first)
+
+    def test_nested_version_directories_are_revalidated(self):
+        first = self.create()
+        index = fmt.read_index(self.store)
+        nested = (first / fmt.LIBRARY_FILE).parent
+        if os.name == "nt":
+            subprocess.run(["icacls", str(nested), "/grant", "*S-1-1-0:(OI)(CI)R"],
+                           check=True, capture_output=True)
+        else:
+            nested.chmod(0o755)
         with self.assertRaisesRegex(ValueError, "权限"):
             self.create()
         self.assertEqual(fmt.read_index(self.store), index)
