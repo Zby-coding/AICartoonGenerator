@@ -223,7 +223,7 @@ function Assert-ImplementationReport {
         branch = '(?i)(?:branch|分支)'
         commit = '(?i)(?:commit|提交)'
         files = '(?i)(?:changed files|files changed|变更文件|修改文件)'
-        commands = '(?i)(?:commands? run|checks? run|执行结果|测试结果|运行.*命令)'
+        commands = '(?i)(?:commands? run|checks? run|执行结果|测试结果|检查记录|验证记录|检查结果|验证结果|运行.*命令)'
         risks = '(?i)(?:deviations?|risks?|open questions?|偏差|风险|待决|未决|边界)'
     }
     foreach ($entry in $requirements.GetEnumerator()) {

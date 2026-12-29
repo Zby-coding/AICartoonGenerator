@@ -103,6 +103,12 @@ try {
 - Commands run: agent-loop unittest
 - Risks: none
 "@
+        if ($env:AGENT_TEST_CHECK_RECORD_REPORT -eq '1') {
+            $report = $report.Replace(
+                '- Commands run: agent-loop unittest',
+                "### 检查记录`n`n- 运行 unittest 命令"
+            )
+        }
     }
     $encoding = New-Object System.Text.UTF8Encoding($false)
     [IO.File]::WriteAllText($ticket, $ticketText + $report, $encoding)
@@ -324,6 +330,10 @@ exit 0
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("required evidence", result.stderr.lower())
         self.assertFalse((self.state / "claude-count.txt").exists())
+
+    def test_implementation_report_accepts_chinese_check_record(self):
+        result = self.run_loop(extra_env={"AGENT_TEST_CHECK_RECORD_REPORT": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_stale_status_in_comments_is_ignored(self):
         ticket = self.repo / ".scratch" / "demo" / "issues" / "01-add-widget.md"
