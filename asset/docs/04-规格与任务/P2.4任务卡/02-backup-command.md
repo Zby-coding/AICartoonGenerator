@@ -82,3 +82,22 @@ Blocking findings:
 2. **[High] Storage can invalidate an existing successful backup.** `backend/manai/backup.py:135–146` accepts an existing private version directory as `--storage`. Creation writes nested storage files inside that immutable version, causing subsequent manifest validation to reject unregistered files. Reject storage inside existing version directories before writing anything. Add regression coverage confirming the original version remains valid. Violates P2.4 §4.3.
 
 3. **[High] Prohibited delivery payloads remain accepted.** `backend/manai/backup.py:74–82,153–156` permits conventional Keras `model.weights.h5` and Firefox `logins-backup.json` files. Correctly registered files are copied and hashed. Reject these prohibited payloads before reading or copying their contents and add regression coverage. Violates ticket line 16 and P2.4 §4.6.
+
+## Implementation Report — Claude 复审跟进（第 2 轮）
+
+- 分支 `codex/p24/02-backup-command`，基线 `68ae7cbf50c31b0284ef4a1ef9b2d611dbd3e208`，修复提交 `a6779d36a8945ba08389d99a60edca7dd079b811`。修改 `backend/manai/backup.py` 和 `frontend/tests/test_p24_backup_create.py`，另在本卡 `asset/docs/04-规格与任务/P2.4任务卡/02-backup-command.md` 的 Comments 追加报告。
+- 索引写入抛错后，若磁盘索引已登记新版本，创建返回该版本路径。确认未登记时仍撤回目录并报错。回归测试在实际替换索引后注入异常，核对返回路径、两个指针和版本有效性。
+- 创建目录前检查存储解析路径及其祖先的 `backup-manifest.json`。拒绝使用成功版本本身及其子目录，测试核对目录树和索引不变并复验原版本。
+- 交付包预检拒绝 `.h5` 和 `logins-backup.json`。测试将两个样本合法登记到清单，确保在计算摘要及复制前拒绝。
+
+### 检查记录
+
+- 在 `frontend/` 运行 `python -B -X utf8 -m unittest discover -s tests -p test_p24_backup_create.py -k after_index -k storage_inside -k forbidden`，修复前 3 项产生 5 个失败、1 个错误。修复后 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"` 通过 40 项，0 跳过，35.060 秒。当前尚无 test:p24 脚本。
+- 在 `frontend/` 运行 `npm.cmd run build` 通过类型检查并构建 49 个模块，`npm.cmd run check:docs` 通过 6 份文档、18 个脚本，`npm.cmd run test:p23` 通过 15 项。
+- 在 `backend/` 运行 `python -B -m manai backup create --help` 返回 0。用 archive.backup 和 delivery.package 生成临时样本，`python -B -m manai backup create --library <临时目录>/library.zip --delivery <临时目录>/delivery --storage <临时目录>/storage` 返回 0。validate_version 复验 10 个文件，提交号与修复提交一致。`icacls <版本目录>` 仅列当前用户，成功 1、失败 0。改用该版本目录作为存储返回 1，复验原清单不变。
+- `git diff --cached --check` 与修复提交的类型和文档检查钩子通过。
+- 在 `frontend/` 运行 `npm.cmd run test:p22`，68 项单元测试、11 项媒体测试和浏览器样例冒烟通过，退出码 0。
+
+### 边界与风险
+
+无范围偏差或待决问题。按文件名和扩展名拦截，无法识别伪装内容，普通 HDF5 文件也会被拒绝。存储路径上存在同名备份清单时保守拒绝。未执行工单 05 的真实九项目演练。
