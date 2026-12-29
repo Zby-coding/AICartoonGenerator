@@ -1,8 +1,10 @@
 """验证图片、编码 5 秒静音 MP4，并从成片回读帧数。"""
 import os
+import re
 import shutil
 import struct
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 
 from .graphs import FPS, FRAMES
@@ -25,6 +27,20 @@ def convert(*args, cwd=None, stdin=None) -> bytes:
     if result.returncode:
         raise RuntimeError("FFmpeg " + result.stderr.decode("utf-8", "replace")[-1200:])
     return result.stdout
+
+
+@lru_cache(maxsize=1)
+def sync_args() -> tuple[str, ...]:
+    """Use -fps_mode on FFmpeg 5.1+ because 8.0 removed the legacy -vsync flag."""
+    try:
+        head = subprocess.run([ffmpeg(), "-version"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=10).stdout
+        match = re.search(r"version n?(\d+)\.(\d+)", head)
+        if match and (int(match.group(1)), int(match.group(2))) >= (5, 1):
+            return ("-fps_mode", "passthrough")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ("-vsync", "0")
 
 
 def check_encoder() -> None:
@@ -77,7 +93,7 @@ def _encode(output, width, height, *source, stdin=None):
                 "-an", "-c:v", "libx264", "-crf", "17", "-threads", "2",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(candidate), stdin=stdin)
         pixels = convert("-i", str(candidate), "-vf", "scale=64:36:flags=area,format=gray",
-                         "-vsync", "0", "-f", "rawvideo", "-")
+                         *sync_args(), "-f", "rawvideo", "-")
         stride = 64 * 36
         if len(pixels) != stride * FRAMES:
             raise ValueError(f"成片解码后不足或超过 {FRAMES} 帧")

@@ -10,7 +10,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend"))
 from manai.graphs import FPS
-from manai.media import convert
+from manai.media import convert, sync_args
 from manai.sequence import SIZES, caption_image
 
 
@@ -79,7 +79,7 @@ def check_pictures(path, shots, ratio, *, issues=None):
     def frames(source):
         pixels = convert("-i", str(source), "-vf",
                          f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
-                         "scale=64:64:flags=area,format=rgb24", "-vsync", "0", "-f", "rawvideo", "-")
+                         "scale=64:64:flags=area,format=rgb24", *sync_args(), "-f", "rawvideo", "-")
         return np.frombuffer(pixels, np.uint8).reshape(-1,64,64,3).astype(np.int16)
 
     actual = frames(path)

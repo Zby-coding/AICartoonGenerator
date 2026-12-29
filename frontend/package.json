@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "node node_modules/vite/bin/vite.js --host 127.0.0.1",
     "check": "node node_modules/typescript/bin/tsc --noEmit",
+    "check:docs": "node tools/check-docs.mjs",
     "build": "npm run check && node node_modules/vite/bin/vite.js build",
     "build:offline": "npm run check && node tools/offline-preview.mjs",
     "verify:p22": "npm run build && python -B -u -X utf8 tests/p22.py",
@@ -18,7 +19,8 @@
     "timeline:p22": "python -B -u -X utf8 tests/p22_timeline.py",
     "recovery:p22": "npm run build && python -B -u -X utf8 tests/p22_recovery.py",
     "review:p22": "python -B -u -X utf8 tests/p22_review_server.py",
-    "test:p22": "python -B -X utf8 -m unittest discover -s tests -p test_p22*.py && python -B -X utf8 tests/accept_media.test.py && python -B -X utf8 tests/p22_smoke.py"
+    "test:p22": "python -B -X utf8 -m unittest discover -s tests -p test_p22*.py && python -B -X utf8 tests/accept_media.test.py && python -B -X utf8 tests/p22_smoke.py",
+    "test:p23": "python -B -X utf8 -m unittest discover -s tests -p test_p23*.py"
   },
   "dependencies": {
     "react": "18.3.1",
