@@ -25,6 +25,12 @@ def cli():
                        help="默认用 MiniMax H3，指定 wan 可用 Wan 2.2 快速预览")
     video.add_argument("--comfy", type=Path, help="ComfyUI 目录，缺省读取 MANAI_COMFYUI")
     video.add_argument("--check", action="store_true", help="仅检查输入与推理环境，不采样")
+    backup = commands.add_parser("backup", help="完整备份")
+    create = backup.add_subparsers(dest="backup_command", required=True).add_parser(
+        "create", help="创建并演练恢复完整备份")
+    create.add_argument("--library", type=Path, required=True, help="工作台导出的项目库 ZIP")
+    create.add_argument("--delivery", type=Path, required=True, help="交付包目录")
+    create.add_argument("--storage", type=Path, required=True, help="仓库外的独立存储目录")
     delivery = commands.add_parser("delivery", help="打包对照页、评分与引用素材，生成交付清单")
     delivery_sub = delivery.add_subparsers(dest="delivery_command", required=True)
     pack = delivery_sub.add_parser("package", help="生成可离线迁移的交付包")
@@ -93,6 +99,10 @@ def check_environment(api: Comfy, gpu: int):
 
 def main() -> int:
     args = cli()
+    if args.command == "backup":
+        from .backup import create
+        print("完整备份已验证", create(args.library, args.delivery, args.storage))
+        return 0
     if args.command == "delivery":
         from .delivery import run as delivery_run
         return delivery_run(args)
