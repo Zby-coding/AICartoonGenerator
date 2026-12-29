@@ -38,3 +38,23 @@
   - `npm --prefix frontend run build` → 通过；新 worktree 首次运行 `test:p22` 因缺少 `frontend/dist` 失败，构建后重跑通过。
 - 两轴评审：Spec 发现 Windows junction、验证记录门槛、版本目录名、版本号大小写重复四项问题，均已修复并补回归测试；Standards 的非阻断结构建议已收敛为共享路径常量。无未处理的阻断问题。
 - 边界与后续：本卡不实现 CLI、`verify`/`restore`/`list`、操作文档、CI 脚本或真实数据验收（工单 02～05）。后续写入 `verification.json` 时必须包含 `manifest`、`files`、`restore` 三项检查；`created_at`/`verified_at` 需为带时区的 ISO 8601 时间；最终版本目录名必须与清单中的 `version` 一致。
+
+## Review — Claude Code
+
+Verdict: CHANGES REQUESTED
+
+审查范围：`codex/p24/01-backup-format` 分支 `fefe560` 相对基线 `7090adc`，对照本卡与 P2.4-SPEC §4.2～§4.4、§5。15 项 P2.4 单元测试本地复跑通过。
+
+Blocking findings：
+
+1. `backend/manai/backup_format.py:267` `validate_manifest` 先对清单中的每个路径执行 `is_file()`/`stat()`/`checksum()`，之后才调用 `_payload_paths(root)` 扫描符号链接与联接。若 `delivery/` 下存在指向版本目录外的 Windows junction，清单中的 `delivery/linked/...` 会先跟随联接读取并哈希目录外文件，随后才报错。应先完成整树 reparse 扫描并确认所有路径仍位于 root 内，再读取载荷。
+2. `backend/manai/backup_format.py:391` `read_verification` 未检查 `manifest["commit"]["dirty"] is False`，与 `validate_version` 不一致；篡改或异常的脏工作树版本只要存在 `verification.json`，就会被 `read_verification` 当作成功版本读取。
+3. `backend/manai/backup_format.py:237` `backup-manifest.json` 顶层、`commit`、`verification.json`、`index.json` 均未拒绝未知字段（而 `inputs`/`counts` 会拒绝）。带有额外 `credentials`/`weights` 等字段的清单可通过校验，违反“清单不包含浏览器凭据、模型权重正文”的验收约束；`_validate_commit` 还把缺失的 `remote` 键当作 null 接受。
+4. `backend/manai/backup_format.py:117` `_write_json` 的 `path.parent.mkdir` 位于 try 之外，`write_index` 的 `storage.mkdir`、`_scan_tree` 的 `os.scandir`、`validate_manifest` 的 `stat()`/`checksum()` 也未捕获 `OSError`；权限不足、路径父级为文件或文件在校验中被删除时会抛出原始 `OSError` 而非 `BackupError`。
+5. `backend/manai/backup_format.py:452` `write_index` 直接用传入索引覆盖 `index.json`，不核对磁盘上已有索引的成功版本是否被保留；调用方传入 `new_index()` 或过期快照时会从 `versions` 中丢失已有成功版本，违反“全部成功版本/旧版本继续保留”。
+
+Non-blocking findings：
+
+- `backend/manai/backup_format.py:327` `build_manifest` 构建 `files` 时已对全部载荷执行 `checksum`，随后 `validate_manifest` 再次逐文件 `stat` + `checksum`，完整备份会读取两遍全部文件；应避免重复哈希。
+- `backend/manai/backup_format.py:91` `_safe_path` 接受 Windows 尾点别名路径（如 `delivery/foo.`，在本机 Windows 上实际打开 `delivery/foo`）及保留设备名；建议按平台规范化拒绝。
+- `frontend/tests/test_p24_backup_format.py:76` 缺少“不可覆盖”回归测试：`build_manifest` 拒绝已存在 `backup-manifest.json`/`verification.json`、`write_verification` 拒绝已存在 `verification.json` 均未被测试覆盖。
