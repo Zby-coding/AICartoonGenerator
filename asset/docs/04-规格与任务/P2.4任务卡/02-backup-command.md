@@ -52,3 +52,21 @@ Blocking findings:
 3. **[High] Frontend image symlinks bypass source restrictions.** `backend/manai/backup.py:152,161–166`. Environment generation hashes image paths before checking for symlinks. Copying follows those links, allowing external private files into a verified backup. Reject symlinks and junctions along image source paths before manifest generation. Add regression coverage. Violates ticket line 16 and P2.4 §4.3.
 
 4. **[Medium] Empty delivery packages can be promoted.** `backend/manai/backup.py:80–98`. Confirmed that a directory containing only `manifest.json`, with `files: []` and both `entry` and `launcher` pointing to `manifest.json`, passes validation. Require actual registered delivery entry and launcher payloads. Test rejection before promotion with existing pointers preserved. Violates ticket line 14.
+
+## Implementation Report — Claude 复审跟进（第 1 轮）
+
+- 分支 `codex/p24/02-backup-command`，基线 `68ae7cbf50c31b0284ef4a1ef9b2d611dbd3e208`，修复提交 `32138026a97f7ae5b2312d196f093f4722ff303e`。仅修改 `backend/manai/backup.py`、`frontend/tests/test_p24_backup_create.py`，另在本卡 Comments 追加报告。
+- 写索引异常时核对磁盘上的全部成功版本。仅在确认新版本未登记时撤回目录。测试在实际替换索引后注入异常，复验新旧版本，也保留了替换前失败的回滚测试。
+- 交付包预检在复制和计算摘要前拦截常见权重、浏览器凭据和运行库文件，覆盖评审列出的三个样本。入口和启动器必须属于清单登记的载荷，清单本身不能充当入口或启动器。空包被拒后两份成功版本和索引保持不变。
+- 生成环境清单前和复制前逐级检查四张图的源路径。测试使用真实文件符号链接和 Windows 目录联接，断言拒绝发生在调用环境清单生成器之前。
+
+### 检查记录
+
+- 在 `frontend/` 用 `python -B -X utf8 -m unittest discover -s tests -p test_p24_backup_create.py -k after_index -k manifest_is -k image_links -k forbidden` 先复现四项问题（6 个子测试失败、1 个错误）。修复后 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"` 通过 39 项，0 跳过，31.727 秒。
+- 在 `frontend/` 运行 `npm.cmd run build`（含类型检查）通过，构建 49 个模块。`npm.cmd run check:docs` 通过，核对 6 份文档、18 个脚本。`npm.cmd run test:p23` 通过 15 项。`npm.cmd run test:p22` 通过 68 项单元测试、11 项媒体测试和浏览器样例冒烟，退出码 0。
+- 在 `backend/` 运行 `python -B -m manai backup create --help` 返回 0。用 `archive.backup` 和 `delivery.package` 创建临时样本后运行 `python -B -m manai backup create --library <临时目录>/library.zip --delivery <临时目录>/delivery --storage <临时目录>/storage` 返回 0。`validate_version` 复验 10 个文件，提交与修复提交一致。`icacls <版本目录>` 仅列当前用户，成功 1、失败 0。
+- `git diff --cached --check` 和修复提交的类型、文档检查钩子通过。
+
+### 边界与风险
+
+无范围偏差或待决问题。索引替换后的异常仍会向调用方报告，已登记版本保留。禁入检查依据文件名和扩展名，无法识别伪装内容。未执行工单 05 的真实九项目演练。
