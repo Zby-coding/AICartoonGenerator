@@ -40,13 +40,13 @@ Codex appends an `## Implementation Report` under the ticket's `## Comments` wit
 
 ## Local automation
 
-After committing a ready ticket to `main`, run this command from the repository root:
+After committing a ticket containing `Status: ready-for-agent` to `main`, run this command from the repository root:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/agent-loop.ps1 `
   -Ticket .scratch/<feature>/issues/<NN>-<slug>.md
 ```
 
-The script creates `codex/<feature>/<NN>-<slug>` in the sibling `<repo>-worktrees` directory. It runs Codex with `codex exec`, asks Claude to review the committed branch without editing, and returns blocking findings to Codex until Claude outputs `AGENT_LOOP_VERDICT: APPROVED`. A missing or malformed verdict fails the run.
+The script creates `codex/<feature>/<NN>-<slug>` in the sibling `<repo>-worktrees` directory. It runs Codex with `codex exec`, asks Claude to review the committed branch without editing, and returns blocking findings to Codex until Claude outputs `AGENT_LOOP_VERDICT: APPROVED`. A missing, conflicting, or malformed verdict fails the run.
 
-Prompts, agent output, reviews, and `result.json` are stored under `<repo>-worktrees/agent-logs/`. The default limit is three implementation/review rounds and can be changed with `-MaxRounds`. The script stops after approval and never merges; merge remains an explicit Claude/user step.
+Prompts, agent output, reviews, and `result.json` are stored under `<repo>-worktrees/agent-logs/`. The default limit is three implementation/review rounds and can be changed with `-MaxRounds`. The script stops after approval and never merges; merge remains an explicit Claude/user step. Failed runs keep their branch and worktree for inspection, so the next attempt for the same ticket fails until that worktree is inspected and removed.

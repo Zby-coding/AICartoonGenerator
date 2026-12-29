@@ -6,7 +6,8 @@ Run one ready ticket through Codex implementation, Claude review, and Codex rewo
 Requires the ticket to be committed on BaseRef in the form
 .scratch/<feature>/issues/<NN>-<slug>.md. The script creates a sibling Git worktree
 and codex/<feature>/<NN>-<slug> branch, runs the agents non-interactively, and stops
-after Claude approves. It never merges the branch.
+after Claude approves. The ticket must contain Status: ready-for-agent. It never
+merges the branch.
 
 .PARAMETER Ticket
 Repository-relative or absolute path to a committed issue file.
@@ -83,6 +84,36 @@ function Invoke-AgentCommand {
     [pscustomobject]@{ ExitCode = $exitCode; Text = $text }
 }
 
+function Assert-WorktreeState {
+    param(
+        [string]$Path,
+        [string]$ExpectedBranch,
+        [string]$Actor
+    )
+
+    $dirty = (Invoke-Git -Arguments @('-C', $Path, 'status', '--porcelain')).Text.Trim()
+    if ($dirty.Length -gt 0) {
+        throw "$Actor left uncommitted changes:`n$dirty"
+    }
+    $currentBranch = (Invoke-Git -Arguments @('-C', $Path, 'branch', '--show-current')).Text.Trim()
+    if ($currentBranch -ne $ExpectedBranch) {
+        throw "$Actor changed the assigned branch: $currentBranch"
+    }
+}
+
+function Assert-BaseUnchanged {
+    param(
+        [string]$Repo,
+        [string]$Ref,
+        [string]$ExpectedCommit
+    )
+
+    $current = (Invoke-Git -Arguments @('-C', $Repo, 'rev-parse', '--verify', ($Ref + '^{commit}'))).Text.Trim()
+    if ($current -ne $ExpectedCommit) {
+        throw "Base ref $Ref moved from $ExpectedCommit to $current"
+    }
+}
+
 $lockStream = $null
 $lockPath = $null
 $logDir = $null
@@ -127,6 +158,12 @@ try {
     ) -AllowFailure
     if ($ticketInBase.ExitCode -ne 0) {
         throw "Ticket must be committed on $BaseRef before the loop starts: $relativeTicket"
+    }
+    $ticketContent = (Invoke-Git -Arguments @(
+        '-C', $repoRoot, 'show', ("${baseCommit}:$relativeTicket")
+    )).Text
+    if ($ticketContent -notmatch '(?m)^Status:\s*ready-for-agent\s*$') {
+        throw "Ticket status must be ready-for-agent: $relativeTicket"
     }
 
     $codex = (Get-Command codex -ErrorAction Stop).Source
@@ -267,13 +304,20 @@ Claude review:
         if ($headCommit -eq $previousHead) {
             throw "Codex did not create a new commit in round $round"
         }
-        $dirty = (Invoke-Git -Arguments @('-C', $worktreePath, 'status', '--porcelain')).Text.Trim()
-        if ($dirty.Length -gt 0) {
-            throw "Codex left uncommitted changes in round $round`:`n$dirty"
+        $history = Invoke-Git -Arguments @(
+            '-C', $repoRoot, 'merge-base', '--is-ancestor', $previousHead, $headCommit
+        ) -AllowFailure
+        if ($history.ExitCode -ne 0) {
+            throw "Codex commit $headCommit is not a descendant of reviewed commit $previousHead"
         }
-        $currentBranch = (Invoke-Git -Arguments @('-C', $worktreePath, 'branch', '--show-current')).Text.Trim()
-        if ($currentBranch -ne $branch) {
-            throw "Codex switched away from the assigned branch: $currentBranch"
+        Assert-WorktreeState -Path $worktreePath -ExpectedBranch $branch -Actor "Codex in round $round"
+        Assert-BaseUnchanged -Repo $repoRoot -Ref $BaseRef -ExpectedCommit $baseCommit
+
+        $ticketDiff = (Invoke-Git -Arguments @(
+            '-C', $worktreePath, 'diff', '--no-color', $previousHead, $headCommit, '--', $relativeTicket
+        )).Text
+        if ($ticketDiff -notmatch '(?im)^\+.*\bImplementation Report\b') {
+            throw "Codex did not append an Implementation Report in round $round"
         }
         $result.head_commit = $headCommit
 
@@ -304,21 +348,18 @@ Claude review:
         if ($markers.Count -eq 0) {
             throw "Claude review did not return a structured verdict in round $round"
         }
-        $verdict = $markers[$markers.Count - 1].Groups[1].Value
+        if ($markers.Count -gt 1) {
+            throw "Claude review returned multiple structured verdicts in round $round"
+        }
+        $verdict = $markers[0].Groups[1].Value
         $result.verdict = $verdict
 
         $reviewedHead = (Invoke-Git -Arguments @('-C', $worktreePath, 'rev-parse', 'HEAD')).Text.Trim()
         if ($reviewedHead -ne $headCommit) {
             throw 'The reviewed commit changed during Claude review'
         }
-        $dirty = (Invoke-Git -Arguments @('-C', $worktreePath, 'status', '--porcelain')).Text.Trim()
-        if ($dirty.Length -gt 0) {
-            throw "Claude left uncommitted changes:`n$dirty"
-        }
-        $currentBranch = (Invoke-Git -Arguments @('-C', $worktreePath, 'branch', '--show-current')).Text.Trim()
-        if ($currentBranch -ne $branch) {
-            throw "The assigned branch changed during review: $currentBranch"
-        }
+        Assert-WorktreeState -Path $worktreePath -ExpectedBranch $branch -Actor 'Claude'
+        Assert-BaseUnchanged -Repo $repoRoot -Ref $BaseRef -ExpectedCommit $baseCommit
 
         if ($verdict -eq 'APPROVED') {
             $approved = $true
@@ -345,7 +386,7 @@ Claude review:
             Write-Utf8 -Path $resultPath -Text $_
         }
     }
-    Write-Error "Agent loop failed: $message"
+    [Console]::Error.WriteLine("Agent loop failed: $message")
     $exitCode = 1
 } finally {
     if ($null -ne $lockStream) {
