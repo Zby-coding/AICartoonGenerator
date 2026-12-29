@@ -1,0 +1,39 @@
+# Claude Code + Codex Collaboration
+
+## Authority
+
+Claude Code owns problem framing, decisions, spec and ticket publication, final review, and merge approval.
+
+Codex owns implementation, tests, commits on the assigned branch, and reporting evidence.
+
+The user resolves product priorities and any decision Claude explicitly escalates.
+
+## Handoff
+
+Claude starts a ticket handoff with `/handoff "Codex implements <ticket>; ..."` and gives the resulting path to Codex. The handoff references the ticket and spec instead of copying them.
+
+Each handoff gives:
+
+- ticket path and acceptance criteria
+- fixed base commit and requested branch name
+- relevant specs, glossary terms, ADRs, and open questions
+- required checks
+
+Codex appends an `## Implementation Report` under the ticket's `## Comments` with:
+
+- branch and commit
+- changed files
+- commands run and exact results
+- deviations, risks, and open questions
+
+## Review loop
+
+1. Claude reviews the committed branch with `/code-review <fixed-point>` and names the ticket or spec as the Spec source.
+2. Claude appends `Verdict: APPROVED` or `Verdict: CHANGES REQUESTED` to the ticket's `## Comments`, with blocking findings when changes are requested.
+3. Codex fixes only the requested findings on the same branch, reruns the checks, commits, and appends a follow-up report.
+4. Claude repeats until approved, then merges.
+
+## Workspace boundary
+
+- Codex works in its own git worktree and branch. Claude reads and reviews that branch while keeping its own worktree on the base branch.
+- One implementer owns a ticket at a time. Ticket comments and commits are the shared state; agents do not rely on chat context carried between harnesses.
