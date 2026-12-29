@@ -10,7 +10,7 @@ from PIL import Image
 
 from accept_media import inspect_export, inspect_source, MediaError, check_pictures
 from p22_evidence import check_take
-from manai.media import convert
+from manai.media import convert, sync_args
 from manai.sequence import caption_image, export_cut
 
 
@@ -40,7 +40,7 @@ class ExportTests(unittest.TestCase):
             render(120)
             self.assertEqual(inspect_source(path)["frames"], 120)
             dropped = Path(tmp)/"dropped.mp4"
-            convert("-i", str(path), "-vf", "select='not(eq(n,54))'", "-vsync", "0",
+            convert("-i", str(path), "-vf", "select='not(eq(n,54))'", *sync_args(),
                     "-c:v", "libx264", str(dropped))
             with self.assertRaisesRegex(MediaError, "时间戳") as gap:
                 inspect_source(dropped)
