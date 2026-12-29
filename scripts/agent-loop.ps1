@@ -3,8 +3,8 @@
 Run one ready ticket through Codex implementation, Claude review, and Codex rework.
 
 .DESCRIPTION
-Requires the ticket to be committed on BaseRef in the form
-.scratch/<feature>/issues/<NN>-<slug>.md. The script creates a sibling Git worktree
+Requires the ticket to be committed on BaseRef under .scratch/<feature>/issues/ or
+asset/docs/<section>/P<major>.<minor>任务卡/. The script creates a sibling Git worktree
 and codex/<feature>/<NN>-<slug> branch, runs the agents non-interactively, and stops
 after Claude approves. The ticket must contain Status: ready-for-agent. It never
 merges the branch.
@@ -23,7 +23,7 @@ param(
     [Parameter(Mandatory = $true, Position = 0)]
     [string]$Ticket,
 
-    [string]$BaseRef = 'main',
+    [string]$BaseRef = 'master',
 
     [ValidateRange(1, 10)]
     [int]$MaxRounds = 3
@@ -114,6 +114,213 @@ function Assert-BaseUnchanged {
     }
 }
 
+function ConvertTo-NormalizedText {
+    param([AllowEmptyString()][string]$Text)
+    return $Text.Replace("`r`n", "`n").Replace("`r", "`n")
+}
+
+function Get-TicketStatus {
+    param([string]$Content)
+
+    $normalized = ConvertTo-NormalizedText -Text $Content
+    $header = ($normalized -split '(?m)^##\s+', 2)[0]
+    $statusMatches = [regex]::Matches(
+        $header,
+        '(?im)^\s*(?:\*\*Status:\*\*|\*\*Status\*\*:|Status:)\s*([A-Za-z0-9_-]+)\s*$'
+    )
+    if ($statusMatches.Count -ne 1) {
+        throw "Ticket must contain exactly one current Status line before its first section"
+    }
+    return $statusMatches[0].Groups[1].Value
+}
+
+function Assert-TicketDependenciesReady {
+    param(
+        [string]$Repo,
+        [string]$BaseCommit,
+        [string]$RelativeTicket,
+        [string]$Content
+    )
+
+    $normalized = ConvertTo-NormalizedText -Text $Content
+    $header = ($normalized -split '(?m)^##\s+', 2)[0]
+    $blocked = [regex]::Match(
+        $header,
+        '(?im)^\s*(?:\*\*Blocked by\*\*[\s:：]*|Blocked by:[\s]*)(.+?)\s*$'
+    )
+    if (-not $blocked.Success) {
+        return
+    }
+    $blockedValue = $blocked.Groups[1].Value.Trim()
+    if ($blockedValue -match '^(?:无|none)') {
+        return
+    }
+
+    $ticketDir = $RelativeTicket.Substring(0, $RelativeTicket.LastIndexOf('/'))
+    $ids = @(
+        [regex]::Matches($blockedValue, '\b\d{2}\b') |
+            ForEach-Object { $_.Value } |
+            Select-Object -Unique
+    )
+    if ($ids.Count -eq 0) {
+        throw "Blocked by must name at least one ticket number or 无: $RelativeTicket"
+    }
+    $tree = Invoke-Git -Arguments @(
+        '-C', $Repo, 'ls-tree', '--name-only', ("${BaseCommit}:$ticketDir")
+    )
+    $files = @($tree.Text -split "`n" | Where-Object { $_.Length -gt 0 })
+    foreach ($id in $ids) {
+        $dependencyName = @(
+            $files | Where-Object { $_ -match ('^' + [regex]::Escape($id) + '-.*\.md$') }
+        )
+        if ($dependencyName.Count -ne 1) {
+            throw "Cannot resolve dependency $id for $RelativeTicket on the base ref"
+        }
+        $dependencyPath = "$ticketDir/$($dependencyName[0])"
+        $dependencyContent = (Invoke-Git -Arguments @(
+            '-C', $Repo, 'show', ("${BaseCommit}:$dependencyPath")
+        )).Text
+        $verdicts = [regex]::Matches(
+            $dependencyContent,
+            '(?im)^\s*Verdict:\s*(APPROVED|CHANGES REQUESTED)\s*$'
+        )
+        if ($verdicts.Count -eq 0 -or
+            $verdicts[$verdicts.Count - 1].Groups[1].Value -ne 'APPROVED') {
+            throw "Ticket $RelativeTicket is blocked by $id, which is not approved on the base ref"
+        }
+    }
+}
+
+function Assert-ImplementationReport {
+    param(
+        [string]$PreviousContent,
+        [string]$CurrentContent
+    )
+
+    $previous = ConvertTo-NormalizedText -Text $PreviousContent
+    $current = ConvertTo-NormalizedText -Text $CurrentContent
+    if (-not $current.StartsWith($previous, [StringComparison]::Ordinal)) {
+        throw 'Codex rewrote or removed existing ticket content instead of appending a report'
+    }
+    $added = $current.Substring($previous.Length)
+    if ($previous -notmatch '(?m)^##\s+Comments\s*$' -and $added -notmatch '(?m)^##\s+Comments\s*$') {
+        throw 'Codex must append the Implementation Report under the ticket Comments section'
+    }
+    if ($added -notmatch '(?m)^##\s+Implementation Report\b') {
+        throw 'Codex did not append an Implementation Report heading'
+    }
+    foreach ($heading in [regex]::Matches($added, '(?m)^##\s+(.+?)\s*$')) {
+        $title = $heading.Groups[1].Value
+        if ($title -notmatch '^(?:Comments|Implementation Report\b.*)$') {
+            throw "Codex may only append report sections under Comments, found: $title"
+        }
+    }
+    if ($added -match '(?m)^\s*Verdict:') {
+        throw 'Codex cannot append or replace a Claude review verdict'
+    }
+
+    $requirements = [ordered]@{
+        branch = '(?i)(?:branch|分支)'
+        commit = '(?i)(?:commit|提交)'
+        files = '(?i)(?:changed files|files changed|变更文件|修改文件)'
+        commands = '(?i)(?:commands? run|checks? run|执行结果|测试结果|运行.*命令)'
+        risks = '(?i)(?:deviations?|risks?|open questions?|偏差|风险|待决|未决|边界)'
+    }
+    foreach ($entry in $requirements.GetEnumerator()) {
+        if ($added -notmatch $entry.Value) {
+            throw "Implementation Report is missing required evidence: $($entry.Key)"
+        }
+    }
+}
+
+function Get-ReviewDecision {
+    param([string]$Text)
+
+    $normalized = ConvertTo-NormalizedText -Text $Text
+    $lines = @($normalized -split "`n")
+    $nonempty = @($lines | Where-Object { $_.Trim().Length -gt 0 })
+    if ($nonempty.Count -eq 0) {
+        throw 'Claude review did not return a structured verdict'
+    }
+    $last = $nonempty[$nonempty.Count - 1].Trim()
+    $declarations = @($lines | Where-Object { $_ -match 'AGENT_LOOP_VERDICT:' })
+    if ($declarations.Count -eq 0) {
+        throw 'Claude review did not return a structured verdict'
+    }
+    if ($declarations.Count -ne 1) {
+        throw 'Claude review returned multiple or conflicting structured verdicts'
+    }
+    $lastMatch = [regex]::Match(
+        $last,
+        '^AGENT_LOOP_VERDICT:\s*(APPROVED|CHANGES_REQUESTED)$'
+    )
+    if (-not $lastMatch.Success) {
+        throw 'Claude review verdict must be one valid standalone marker on the final nonempty line'
+    }
+    $verdict = $lastMatch.Groups[1].Value
+
+    $beginLines = @($lines | Where-Object { $_ -match 'AGENT_LOOP_BLOCKING_BEGIN' })
+    $endLines = @($lines | Where-Object { $_ -match 'AGENT_LOOP_BLOCKING_END' })
+    if ($verdict -eq 'APPROVED') {
+        if ($beginLines.Count -gt 0 -or $endLines.Count -gt 0) {
+            throw 'Claude approved the review while also returning blocking findings'
+        }
+        return [pscustomobject]@{
+            Verdict = $verdict
+            BlockingFindings = ''
+            NormalizedReview = $normalized
+        }
+    }
+
+    if ($beginLines.Count -ne 1 -or $endLines.Count -ne 1) {
+        throw 'Claude must return exactly one blocking findings block when changes are requested'
+    }
+    if ($beginLines[0].Trim() -ne 'AGENT_LOOP_BLOCKING_BEGIN' -or
+        $endLines[0].Trim() -ne 'AGENT_LOOP_BLOCKING_END') {
+        throw 'Claude returned a malformed blocking findings marker'
+    }
+    $blockingBlocks = [regex]::Matches(
+        $normalized,
+        '(?ms)^[ \t]*AGENT_LOOP_BLOCKING_BEGIN[ \t]*\n(.*?)^[ \t]*AGENT_LOOP_BLOCKING_END[ \t]*(?:\n|$)'
+    )
+    if ($blockingBlocks.Count -ne 1) {
+        throw 'Claude must return exactly one blocking findings block when changes are requested'
+    }
+    $blockingFindings = $blockingBlocks[0].Groups[1].Value.Trim()
+    if ($blockingFindings.Length -eq 0) {
+        throw 'Claude requested changes without blocking findings'
+    }
+    [pscustomobject]@{
+        Verdict = $verdict
+        BlockingFindings = $blockingFindings
+        NormalizedReview = $normalized
+    }
+}
+
+function Add-ReviewComment {
+    param(
+        [string]$Path,
+        [int]$Round,
+        [string]$Verdict,
+        [string]$BlockingFindings
+    )
+
+    $text = ConvertTo-NormalizedText -Text ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8))
+    if ($text -notmatch '(?m)^##\s+Comments\s*$') {
+        $text += "`n## Comments`n"
+    }
+    if (-not $text.EndsWith("`n")) {
+        $text += "`n"
+    }
+    $displayVerdict = $Verdict.Replace('_', ' ')
+    $text += "`n## Review — Claude Code (round $Round)`n`nVerdict: $displayVerdict`n"
+    if ($Verdict -ne 'APPROVED') {
+        $text += "`nBlocking findings:`n`n$BlockingFindings`n"
+    }
+    $encoding = New-Object System.Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($Path, $text, $encoding)
+}
+
 $lockStream = $null
 $lockPath = $null
 $logDir = $null
@@ -139,15 +346,23 @@ try {
     }
 
     $relativeTicket = $ticketFull.Substring($repoPrefix.Length).Replace('\', '/')
-    $match = [regex]::Match(
+    $scratchMatch = [regex]::Match(
         $relativeTicket,
         '^\.scratch/([A-Za-z0-9][A-Za-z0-9._-]*)/issues/(\d{2})-([A-Za-z0-9][A-Za-z0-9._-]*)\.md$'
     )
-    if (-not $match.Success) {
-        throw "Ticket must match .scratch/<feature>/issues/<NN>-<slug>.md: $relativeTicket"
+    $publishedMatch = [regex]::Match(
+        $relativeTicket,
+        '^asset/docs/[^/]+/P(\d+)\.(\d+)[^/]*/(\d{2})-([A-Za-z0-9][A-Za-z0-9._-]*)\.md$'
+    )
+    if ($scratchMatch.Success) {
+        $feature = $scratchMatch.Groups[1].Value
+        $ticketId = $scratchMatch.Groups[2].Value + '-' + $scratchMatch.Groups[3].Value
+    } elseif ($publishedMatch.Success) {
+        $feature = 'p' + $publishedMatch.Groups[1].Value + $publishedMatch.Groups[2].Value
+        $ticketId = $publishedMatch.Groups[3].Value + '-' + $publishedMatch.Groups[4].Value
+    } else {
+        throw "Ticket must match .scratch/<feature>/issues/<NN>-<slug>.md or asset/docs/<section>/P<major>.<minor>任务卡/<NN>-<slug>.md: $relativeTicket"
     }
-    $feature = $match.Groups[1].Value
-    $ticketId = $match.Groups[2].Value + '-' + $match.Groups[3].Value
     $branch = "codex/$feature/$ticketId"
     $worktreeName = "codex-$feature-$ticketId"
 
@@ -162,9 +377,15 @@ try {
     $ticketContent = (Invoke-Git -Arguments @(
         '-C', $repoRoot, 'show', ("${baseCommit}:$relativeTicket")
     )).Text
-    if ($ticketContent -notmatch '(?m)^Status:\s*ready-for-agent\s*$') {
+    $ticketStatus = Get-TicketStatus -Content $ticketContent
+    if ($ticketStatus -ne 'ready-for-agent') {
         throw "Ticket status must be ready-for-agent: $relativeTicket"
     }
+    Assert-TicketDependenciesReady `
+        -Repo $repoRoot `
+        -BaseCommit $baseCommit `
+        -RelativeTicket $relativeTicket `
+        -Content $ticketContent
 
     $codex = (Get-Command codex -ErrorAction Stop).Source
     $claude = (Get-Command claude -ErrorAction Stop).Source
@@ -262,8 +483,8 @@ Ticket: {{TICKET}}
 Worktree: {{WORKTREE}}
 '@
 
-    $markerPattern = '(?m)^\s*AGENT_LOOP_VERDICT:\s*(APPROVED|CHANGES_REQUESTED)\s*$'
     $previousHead = $baseCommit
+    $previousTicketContent = $ticketContent
     $reviewText = ''
     $blockingFindings = ''
     $approved = $false
@@ -318,12 +539,11 @@ Claude review:
         Assert-WorktreeState -Path $worktreePath -ExpectedBranch $branch -Actor "Codex in round $round"
         Assert-BaseUnchanged -Repo $repoRoot -Ref $BaseRef -ExpectedCommit $baseCommit
 
-        $ticketDiff = (Invoke-Git -Arguments @(
-            '-C', $worktreePath, 'diff', '--no-color', $previousHead, $headCommit, '--', $relativeTicket
-        )).Text
-        if ($ticketDiff -notmatch '(?im)^\+.*\bImplementation Report\b') {
-            throw "Codex did not append an Implementation Report in round $round"
-        }
+        $ticketPath = Join-Path $worktreePath $relativeTicket.Replace('/', '\')
+        $currentTicketContent = [IO.File]::ReadAllText($ticketPath, [Text.Encoding]::UTF8)
+        Assert-ImplementationReport `
+            -PreviousContent $previousTicketContent `
+            -CurrentContent $currentTicketContent
         $result.head_commit = $headCommit
 
         $reviewPrompt = $reviewPromptTemplate.Replace('{{TICKET}}', $relativeTicket)
@@ -349,14 +569,9 @@ Claude review:
         $reviewText = $reviewRun.Text
         Write-Utf8 -Path (Join-Path $logDir "review-round-$round.md") -Text $reviewText
 
-        $markers = [regex]::Matches($reviewText, $markerPattern)
-        if ($markers.Count -eq 0) {
-            throw "Claude review did not return a structured verdict in round $round"
-        }
-        if ($markers.Count -gt 1) {
-            throw "Claude review returned multiple structured verdicts in round $round"
-        }
-        $verdict = $markers[0].Groups[1].Value
+        $decision = Get-ReviewDecision -Text $reviewText
+        $verdict = $decision.Verdict
+        $blockingFindings = $decision.BlockingFindings
         $result.verdict = $verdict
 
         $reviewedHead = (Invoke-Git -Arguments @('-C', $worktreePath, 'rev-parse', 'HEAD')).Text.Trim()
@@ -366,24 +581,26 @@ Claude review:
         Assert-WorktreeState -Path $worktreePath -ExpectedBranch $branch -Actor 'Claude'
         Assert-BaseUnchanged -Repo $repoRoot -Ref $BaseRef -ExpectedCommit $baseCommit
 
+        Add-ReviewComment `
+            -Path $ticketPath `
+            -Round $round `
+            -Verdict $verdict `
+            -BlockingFindings $blockingFindings
+        $null = Invoke-Git -Arguments @('-C', $worktreePath, 'add', '--', $relativeTicket)
+        $null = Invoke-Git -Arguments @(
+            '-C', $worktreePath, 'commit', '-m', "docs: record Claude review round $round"
+        )
+        $reviewCommit = (Invoke-Git -Arguments @('-C', $worktreePath, 'rev-parse', 'HEAD')).Text.Trim()
+        Assert-WorktreeState -Path $worktreePath -ExpectedBranch $branch -Actor 'Review recorder'
+        $result.head_commit = $reviewCommit
+        $previousHead = $reviewCommit
+        $previousTicketContent = [IO.File]::ReadAllText($ticketPath, [Text.Encoding]::UTF8)
+
         if ($verdict -eq 'APPROVED') {
             $approved = $true
             break
         }
-        $normalizedReview = $reviewText.Replace("`r`n", "`n")
-        $blockingBlocks = [regex]::Matches(
-            $normalizedReview,
-            '(?ms)^[ \t]*AGENT_LOOP_BLOCKING_BEGIN[ \t]*\n(.*?)^[ \t]*AGENT_LOOP_BLOCKING_END[ \t]*(?:\n|$)'
-        )
-        if ($blockingBlocks.Count -ne 1) {
-            throw "Claude must return exactly one blocking findings block when changes are requested"
-        }
-        $blockingFindings = $blockingBlocks[0].Groups[1].Value.Trim()
-        if ($blockingFindings.Length -eq 0) {
-            throw "Claude requested changes without blocking findings"
-        }
         Write-Utf8 -Path (Join-Path $logDir "blocking-round-$round.md") -Text $blockingFindings
-        $previousHead = $headCommit
     }
 
     if (-not $approved) {
