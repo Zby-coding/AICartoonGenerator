@@ -1,0 +1,38 @@
+name: check
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm install --no-audit --no-fund
+      - name: Install Python test dependencies
+        run: python -m pip install pillow av playwright imageio-ffmpeg numpy psutil
+      - name: Check docs commands
+        working-directory: frontend
+        run: npm run check:docs
+      - name: Typecheck
+        working-directory: frontend
+        run: npm run check
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+      - name: Run workflow tests
+        working-directory: frontend
+        run: npm run test:p22
+      - name: Run P2.3 delivery tests
+        working-directory: frontend
+        run: npm run test:p23

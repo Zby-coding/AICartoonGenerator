@@ -25,6 +25,18 @@ def cli():
                        help="默认用 MiniMax H3，指定 wan 可用 Wan 2.2 快速预览")
     video.add_argument("--comfy", type=Path, help="ComfyUI 目录，缺省读取 MANAI_COMFYUI")
     video.add_argument("--check", action="store_true", help="仅检查输入与推理环境，不采样")
+    delivery = commands.add_parser("delivery", help="打包对照页、评分与引用素材，生成交付清单")
+    delivery_sub = delivery.add_subparsers(dest="delivery_command", required=True)
+    pack = delivery_sub.add_parser("package", help="生成可离线迁移的交付包")
+    pack.add_argument("--source", type=Path, required=True, help="对照页目录，如 backend/runs/story-polish")
+    pack.add_argument("--reviews", type=Path, required=True, help="评分目录，如 backend/runs/p22-reviews")
+    pack.add_argument("--pm", type=Path, help="初次验收页目录，默认取 source 同级的 p22-pm")
+    pack.add_argument("--out", type=Path, required=True, help="输出目录，必须不存在或为空")
+    pack.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2], help="仓库根目录")
+    pack.add_argument("--zip", action="store_true", help="同时生成同名 zip 并记录 SHA-256")
+    deliver = delivery_sub.add_parser("manifest", help="生成代码、模型与运行库清单")
+    deliver.add_argument("--out", type=Path, required=True, help="清单输出目录")
+    deliver.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2], help="仓库根目录")
     for p in (offline, run):
         source = p.add_mutually_exclusive_group(required=True)
         source.add_argument("--story", help="一段单镜剧情")
@@ -81,6 +93,9 @@ def check_environment(api: Comfy, gpu: int):
 
 def main() -> int:
     args = cli()
+    if args.command == "delivery":
+        from .delivery import run as delivery_run
+        return delivery_run(args)
     if args.command == "video":
         if not (args.source / "job.json").is_file():
             raise ValueError("请选择包含 job.json 的工作台分镜任务目录")
