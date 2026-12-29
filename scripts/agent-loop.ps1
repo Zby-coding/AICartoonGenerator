@@ -250,6 +250,10 @@ Use {{BASE}} as the fixed point and {{TICKET}} as the Spec source. Review both S
 git diff {{BASE}}...{{HEAD}}
 The reviewed commit is {{HEAD}} on branch {{BRANCH}}.
 Use the repository's /code-review workflow when available. Report blocking findings. Approve only when both axes pass.
+If changes are requested, put only the blocking findings between these two lines:
+AGENT_LOOP_BLOCKING_BEGIN
+AGENT_LOOP_BLOCKING_END
+Keep non-blocking suggestions outside that block.
 End with one standalone line using exactly one of these markers:
 AGENT_LOOP_VERDICT: APPROVED
 AGENT_LOOP_VERDICT: CHANGES_REQUESTED
@@ -261,6 +265,7 @@ Worktree: {{WORKTREE}}
     $markerPattern = '(?m)^\s*AGENT_LOOP_VERDICT:\s*(APPROVED|CHANGES_REQUESTED)\s*$'
     $previousHead = $baseCommit
     $reviewText = ''
+    $blockingFindings = ''
     $approved = $false
 
     for ($round = 1; $round -le $MaxRounds; $round++) {
@@ -287,7 +292,7 @@ Claude review:
             $codexPrompt = $codexPrompt.Replace('{{TICKET}}', $relativeTicket)
             $codexPrompt = $codexPrompt.Replace('{{BRANCH}}', $branch)
             $codexPrompt = $codexPrompt.Replace('{{BASE}}', $baseCommit)
-            $codexPrompt = $codexPrompt.Replace('{{REVIEW}}', $reviewText)
+            $codexPrompt = $codexPrompt.Replace('{{REVIEW}}', $blockingFindings)
         }
         Write-Utf8 -Path (Join-Path $logDir "codex-round-$round-prompt.txt") -Text $codexPrompt
 
@@ -365,6 +370,19 @@ Claude review:
             $approved = $true
             break
         }
+        $normalizedReview = $reviewText.Replace("`r`n", "`n")
+        $blockingBlocks = [regex]::Matches(
+            $normalizedReview,
+            '(?ms)^[ \t]*AGENT_LOOP_BLOCKING_BEGIN[ \t]*\n(.*?)^[ \t]*AGENT_LOOP_BLOCKING_END[ \t]*(?:\n|$)'
+        )
+        if ($blockingBlocks.Count -ne 1) {
+            throw "Claude must return exactly one blocking findings block when changes are requested"
+        }
+        $blockingFindings = $blockingBlocks[0].Groups[1].Value.Trim()
+        if ($blockingFindings.Length -eq 0) {
+            throw "Claude requested changes without blocking findings"
+        }
+        Write-Utf8 -Path (Join-Path $logDir "blocking-round-$round.md") -Text $blockingFindings
         $previousHead = $headCommit
     }
 

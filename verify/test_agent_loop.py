@@ -121,11 +121,16 @@ $verdicts = ,'APPROVED'
 if ($env:AGENT_TEST_VERDICTS) { $verdicts = $env:AGENT_TEST_VERDICTS -split ',' }
 $verdict = $verdicts[[Math]::Min($count - 1, $verdicts.Length - 1)]
 if ($verdict -eq 'CHANGES_REQUESTED') {
+    Write-Output 'AGENT_LOOP_BLOCKING_BEGIN'
     Write-Output 'Blocking finding: widget.txt needs a review fix.'
+    Write-Output 'AGENT_LOOP_BLOCKING_END'
+    Write-Output 'Non-blocking suggestion: polish the wording.'
     Write-Output 'AGENT_LOOP_VERDICT: CHANGES_REQUESTED'
 } elseif ($verdict -eq 'CONFLICT') {
     Write-Output 'AGENT_LOOP_VERDICT: CHANGES_REQUESTED'
     Write-Output 'AGENT_LOOP_VERDICT: APPROVED'
+} elseif ($verdict -eq 'CHANGES_NO_BLOCK') {
+    Write-Output 'AGENT_LOOP_VERDICT: CHANGES_REQUESTED'
 } elseif ($verdict -eq 'APPROVED') {
     Write-Output 'AGENT_LOOP_VERDICT: APPROVED'
 } else {
@@ -201,6 +206,7 @@ exit 0
         self.assertEqual((self.state / "claude-count.txt").read_text("utf8").strip(), "2")
         rework_prompt = (self.state / "codex-prompt-2.txt").read_text("utf8")
         self.assertIn("widget.txt needs a review fix", rework_prompt)
+        self.assertNotIn("Non-blocking suggestion", rework_prompt)
         self.assertEqual(
             len(self.run_command("git", "log", "--format=%H", f"{self.base}..HEAD", cwd=worktree).stdout.splitlines()),
             2,
@@ -237,6 +243,11 @@ exit 0
         result = self.run_loop("CONFLICT")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("multiple", result.stderr.lower())
+
+    def test_changes_requested_requires_blocking_findings_block(self):
+        result = self.run_loop("CHANGES_NO_BLOCK")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("blocking findings block", result.stderr.lower())
 
     def test_codex_cannot_rewrite_the_reviewed_history(self):
         result = self.run_loop(
