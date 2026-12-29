@@ -15,7 +15,7 @@ npm run dev
 
 ## 素材与服务
 
-演示插图单独保存。请在构建前将 film.png、anime.png、cards.png 和 keyart.png 放入 src/studio/art/。缺少这些图片时仍可打开页面，但部分画面会空白，演示视频也可能无法导出。
+演示插图位于 `src/studio/art/`，随前端源码一起提交（film.png、anime.png、cards.png 和 keyart.png）。缺少这些图片时仍可打开页面，但部分画面会空白，演示视频也可能无法导出。
 
 真实生成和 MP4 导出需要本机 AI 服务提供同源接口。开发服务器可独立运行演示模式。
 
