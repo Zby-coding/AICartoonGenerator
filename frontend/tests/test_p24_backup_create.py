@@ -83,7 +83,7 @@ class BackupCreateTest(unittest.TestCase):
                 self.assertEqual(fmt.read_index(self.store), index)
                 self.assertEqual(set((self.store / "versions").iterdir()), {first, second})
 
-    def test_error_after_index_replace_keeps_registered_version(self):
+    def test_error_after_index_replace_returns_success(self):
         first = self.create()
         replace = os.replace
 
@@ -93,12 +93,23 @@ class BackupCreateTest(unittest.TestCase):
                 raise OSError("after replace")
 
         with patch.object(os, "replace", fail_after_replace):
-            with self.assertRaisesRegex(backup.BackupError, "after replace"):
-                self.create()
+            second = self.create()
         index = fmt.read_index(self.store)
+        self.assertEqual(second, self.store / "versions" / index["current"])
         self.assertEqual(index["previous"], first.name)
         for version in index["versions"]:
             fmt.validate_version(self.store / "versions" / version)
+
+    def test_storage_inside_successful_version_is_rejected_before_writes(self):
+        first = self.create()
+        index = fmt.read_index(self.store)
+        before = set(first.rglob("*"))
+        for storage in (first, first / "delivery" / "nested"):
+            with self.subTest(storage), self.assertRaisesRegex(backup.BackupError, "版本目录"):
+                backup.create(self.library, self.package, storage, root=self.repo)
+        self.assertEqual(set(first.rglob("*")), before)
+        self.assertEqual(fmt.read_index(self.store), index)
+        fmt.validate_version(first)
 
     def test_manifest_is_not_a_delivery_payload(self):
         self.create()
@@ -183,7 +194,7 @@ class BackupCreateTest(unittest.TestCase):
         manifest = self.package / "manifest.json"
         data = delivery.read_json(manifest)
         for name in ("model.safetensors", "Cookies", "Login Data", "pytorch_model.bin",
-                     "Login Data For Account", "python311.dll"):
+                     "Login Data For Account", "python311.dll", "model.weights.h5", "logins-backup.json"):
             with self.subTest(name):
                 path = self.package / name
                 path.write_bytes(b"private")

@@ -76,9 +76,9 @@ def _check_delivery(package, *, verify_hashes):
     for name, path in paths.items():
         filename = path.name.lower()
         if (path.suffix.lower() in {".safetensors", ".ckpt", ".pth", ".pt", ".gguf", ".onnx",
-                                    ".bin", ".dll", ".exe", ".pyd", ".so", ".dylib"}
+                                    ".h5", ".bin", ".dll", ".exe", ".pyd", ".so", ".dylib"}
                 or filename.startswith(("login data", "cookies-", "cookies.sqlite"))
-                or filename in {"cookies", "logins.json", "key4.db", "local state"}):
+                or filename in {"cookies", "logins.json", "logins-backup.json", "key4.db", "local state"}):
             raise BackupError(f"交付包不能包含模型权重、运行库或浏览器凭据 delivery/{name}")
     manifest = fmt._read_json(package / "manifest.json", "delivery/manifest.json")
     if (not isinstance(manifest, dict) or manifest.get("version") != 1
@@ -132,8 +132,12 @@ def create(library: Path, package: Path, storage: Path, *, root=delivery.REPO) -
         raise BackupError(f"项目库 ZIP 无效或超过 1 GiB {library}")
     if not package.is_dir():
         raise BackupError(f"交付目录不存在 {package}")
-    if storage.resolve().is_relative_to(root.resolve()) or storage.resolve().is_relative_to(package.resolve()):
+    resolved = storage.resolve()
+    if resolved.is_relative_to(root.resolve()) or resolved.is_relative_to(package.resolve()):
         raise BackupError(f"独立存储必须位于仓库和交付目录之外 {storage}")
+    for directory in (resolved, *resolved.parents):
+        if fmt._present(directory / fmt.MANIFEST_NAME):
+            raise BackupError(f"独立存储不能位于已有版本目录内 {directory}")
     _check_delivery(package, verify_hashes=False)
     storage = storage.absolute()
     versions = storage / "versions"
@@ -191,7 +195,7 @@ def create(library: Path, package: Path, storage: Path, *, root=delivery.REPO) -
             # Lock release can fail after replacement, even after another writer advances current.
             if not fmt._present(storage / fmt.INDEX_NAME) or version not in fmt.read_index(storage)["versions"]:
                 target.rename(stage)
-            raise
+                raise
         return target
     finally:
         if stage.exists():
