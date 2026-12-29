@@ -194,7 +194,8 @@ class BackupCreateTest(unittest.TestCase):
         manifest = self.package / "manifest.json"
         data = delivery.read_json(manifest)
         for name in ("model.safetensors", "Cookies", "Login Data", "pytorch_model.bin",
-                     "Login Data For Account", "python311.dll", "model.weights.h5", "logins-backup.json"):
+                     "Login Data For Account", "python311.dll", "model.weights.h5", "logins-backup.json",
+                     "model.keras", "signons.sqlite", "libpython3.11.so.1.0"):
             with self.subTest(name):
                 path = self.package / name
                 path.write_bytes(b"private")
@@ -206,6 +207,34 @@ class BackupCreateTest(unittest.TestCase):
                     self.create()
                 self.assertFalse(self.store.exists())
                 path.unlink()
+
+    def test_prohibited_file_in_git_history_is_rejected(self):
+        first = self.create()
+        index = fmt.read_index(self.store)
+        (self.repo / "model.safetensors").write_bytes(b"weights")
+        self.git("add", "model.safetensors")
+        self.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "add weights")
+        (self.repo / "model.safetensors").unlink()
+        self.git("add", "-u")
+        self.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "remove weights")
+        with self.assertRaisesRegex(ValueError, "model.safetensors"):
+            self.create()
+        self.assertEqual(fmt.read_index(self.store), index)
+        self.assertEqual(set((self.store / "versions").iterdir()), {first})
+        fmt.validate_version(first)
+
+    def test_existing_version_permissions_are_revalidated(self):
+        first = self.create()
+        index = fmt.read_index(self.store)
+        if os.name == "nt":
+            subprocess.run(["icacls", str(first), "/grant", "*S-1-1-0:(OI)(CI)R"],
+                           check=True, capture_output=True)
+        else:
+            first.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "权限"):
+            self.create()
+        self.assertEqual(fmt.read_index(self.store), index)
+        fmt.validate_version(first)
 
     def test_permissions(self):
         self.store.mkdir(mode=0o755)

@@ -18,6 +18,7 @@ $ErrorActionPreference = 'Stop'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $dir = [IO.DirectoryInfo]::new($env:MANAI_PRIVATE_DIR)
 if (!$dir.Exists) {
+    if ($env:MANAI_PRIVATE_EXISTING -eq '1') { exit 1 }
     $acl = [Security.AccessControl.DirectorySecurity]::new()
     $acl.SetOwner($user)
     $acl.SetAccessRuleProtection($true, $false)
@@ -40,18 +41,49 @@ foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
 if (!$inherit) { exit 1 }
 """
 
+_PROHIBITED_SUFFIXES = {".safetensors", ".ckpt", ".pth", ".pt", ".gguf", ".onnx", ".h5",
+                        ".keras", ".bin", ".dll", ".exe", ".pyd", ".so", ".dylib"}
+_PROHIBITED_NAMES = {"cookies", "signons.sqlite", "logins.json", "logins-backup.json",
+                     "key4.db", "local state"}
 
-def _private_directory(path):
+
+def _prohibited(name):
+    filename = name.rsplit("/", 1)[-1].lower()
+    return (Path(filename).suffix in _PROHIBITED_SUFFIXES
+            or ".so." in filename
+            or filename.startswith(("login data", "cookies-", "cookies.sqlite", "signons.sqlite", "libpython"))
+            or filename in _PROHIBITED_NAMES)
+
+
+def _check_history(root):
+    result = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "rev-list", "--objects", "HEAD"],
+        cwd=root, capture_output=True, text=True, encoding="utf8", errors="replace")
+    if result.returncode:
+        raise BackupError(f"无法检查 Git 历史 {root}: {result.stderr.strip()}")
+    for line in result.stdout.splitlines():
+        _, _, path = line.partition(" ")
+        if path and _prohibited(path):
+            raise BackupError(f"Git 历史包含禁止入库的模型权重、运行库或浏览器凭据 {path}")
+
+
+def _private_directory(path, *, create=True):
     if fmt._is_reparse(path):
         raise BackupError(f"存储目录不能是符号链接或联接 {path}")
     if os.name == "nt":
+        env = {**os.environ, "MANAI_PRIVATE_DIR": str(path)}
+        if not create:
+            env["MANAI_PRIVATE_EXISTING"] = "1"
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PRIVATE_DIRECTORY],
-            env={**os.environ, "MANAI_PRIVATE_DIR": str(path)}, capture_output=True)
+            env=env, capture_output=True)
         if result.returncode:
             raise BackupError(f"无法创建或验证目录权限，仅允许当前用户访问 {path}")
     else:
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if create:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not path.is_dir():
+            raise BackupError(f"目录不存在 {path}")
         info = path.stat()
         if info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise BackupError(f"目录权限必须仅允许当前用户访问 {path}")
@@ -74,11 +106,7 @@ def _clean_head(root):
 def _check_delivery(package, *, verify_hashes):
     paths = {p.relative_to(package).as_posix(): p for p in fmt._scan_tree(package)}
     for name, path in paths.items():
-        filename = path.name.lower()
-        if (path.suffix.lower() in {".safetensors", ".ckpt", ".pth", ".pt", ".gguf", ".onnx",
-                                    ".h5", ".bin", ".dll", ".exe", ".pyd", ".so", ".dylib"}
-                or filename.startswith(("login data", "cookies-", "cookies.sqlite"))
-                or filename in {"cookies", "logins.json", "logins-backup.json", "key4.db", "local state"}):
+        if _prohibited(name):
             raise BackupError(f"交付包不能包含模型权重、运行库或浏览器凭据 delivery/{name}")
     manifest = fmt._read_json(package / "manifest.json", "delivery/manifest.json")
     if (not isinstance(manifest, dict) or manifest.get("version") != 1
@@ -139,11 +167,14 @@ def create(library: Path, package: Path, storage: Path, *, root=delivery.REPO) -
         if fmt._present(directory / fmt.MANIFEST_NAME):
             raise BackupError(f"独立存储不能位于已有版本目录内 {directory}")
     _check_delivery(package, verify_hashes=False)
+    _check_history(root)
     storage = storage.absolute()
     versions = storage / "versions"
     _private_directory(storage)
     _private_directory(versions)
     index = fmt.read_index(storage) if fmt._present(storage / fmt.INDEX_NAME) else fmt.new_index()
+    for version in index["versions"]:
+        _private_directory(versions / version, create=False)
     now = datetime.now(timezone.utc)
     version = now.strftime("%Y%m%dT%H%M%SZ-") + uuid4().hex
     target = versions / version
