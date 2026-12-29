@@ -113,3 +113,20 @@ Blocking findings:
 2. **[High] Git history bypasses prohibited-content restrictions.** `backend/manai/backup.py:161–164`. Bundling `HEAD` includes reachable historical objects without checking prohibited payloads. A committed `model.safetensors` deleted in a later commit remains recoverable from the bundle despite a clean working tree. Reject creation when required Git history contains prohibited payloads. Add regression coverage preserving existing pointers. Violates P2.4 completion criterion line 162.
 
 3. **[Medium] Existing version permissions are never revalidated.** `backend/manai/backup.py:143–152`. Granting `Everyone` read access directly on an existing successful version leaves storage-root and parent-directory checks passing. Index publication validates historical contents without checking their ACLs. Reject creation when an indexed version violates the current-user-only permission requirement, preserving existing versions and pointers. Add regression coverage. Violates ticket lines 14 and 19 and P2.4 §4.6.
+
+## Implementation Report — Claude 复审跟进（第 3 轮）
+
+- 分支 `codex/p24/02-backup-command`，基线 `68ae7cbf50c31b0284ef4a1ef9b2d611dbd3e208`，修复提交 `d19eaa8`。修改 `backend/manai/backup.py`、`frontend/tests/test_p24_backup_create.py`，另在本卡 Comments 追加报告。
+- 禁入规则补齐 `.keras`、`signons.sqlite`（含 `-wal`/`-shm` 前缀）、`libpython*.so*` 及带版本号的 `*.so.*`；交付包预检与 Git 历史共用同一判定。
+- `create` 在写入暂存目录前用 `git rev-list --objects HEAD` 扫描全部可达对象路径，发现历史中的禁入文件即拒绝；测试覆盖“先提交 `model.safetensors` 再删除”后创建失败且已有版本与索引不变。
+- 读取索引后逐一复核已有成功版本目录的权限（只读检查，不创建不修改）；测试对已有版本授予 `Everyone` 读权限后创建被拒，版本与索引保持不变。
+
+### 检查记录
+
+- 在 `frontend/` 运行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`：42 项通过，0 跳过，耗时 41.738 秒。
+- 在 `frontend/` 运行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_create.py" -k history -k permissions -k forbidden -v`：5 项通过。
+- `git diff --check` 通过；`npm --prefix frontend run check` 通过；`npm --prefix frontend run check:docs` 通过（6 份文档，18 个脚本）。
+
+### 边界与风险
+
+无范围偏差或待决问题。禁入检查仍按文件名和扩展名识别，无法识别伪装内容；Git 历史检查扫描 `HEAD` 可达对象，不检查未引用对象。
