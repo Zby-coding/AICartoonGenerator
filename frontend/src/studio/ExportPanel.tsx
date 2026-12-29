@@ -7,7 +7,7 @@ import {imageUrl} from './images'
 import {adopted,clipUrl,cutList,offset} from './motion'
 import {cueFor} from './continuity'
 
-function download(data:Blob,name:string){
+export function download(data:Blob,name:string){
  const a=document.createElement('a');a.href=URL.createObjectURL(data);
  a.download=name.replace(/[\\/:*?"<>|]/g,'_');
  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000)

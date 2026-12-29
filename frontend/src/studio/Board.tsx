@@ -1,5 +1,5 @@
 import {useLayoutEffect,useRef} from 'react'
-import {clearShot,duration,num,ratios,time,Stage,type Project,type Shot} from './project'
+import {clearShot,num,ratios,time,Stage,type Project,type Shot} from './project'
 import {pending} from './motion'
 import {done,stateOf} from './queue'
 import {Frame,ShotFrame,Icon,Pick,StyleTabs,type SetOption} from './ui'
@@ -37,7 +37,9 @@ export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardP
   const local=p.engine===LOCAL
   const src=imageUrl(shot.job)
   const locked=!!shot.until||active(shot.job)||pending(shot.cut?.job)
-  const total=duration(p)
+  const starts=[0]
+  for(const s of p.shots)starts.push(starts[starts.length-1]+s.seconds)
+  const total=starts[p.shots.length]
   useLayoutEffect(()=>{
     const selected=board.current!.querySelectorAll<HTMLElement>('.chosen,.current')
     function reveal(){
@@ -76,7 +78,7 @@ export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardP
     </div>
     <div className="board" ref={board}>
       <aside className="box shotlist">
-        <div className="line"><h3>分镜列表</h3>
+        <div className="line"><h3>分镜列表 <small>{p.shots.length}</small></h3>
           <button className="x" title="新增镜头" aria-label="新增镜头" onClick={add}><Icon name="plus"/></button>
         </div>
         <div className="takes">{p.shots.map((s,i)=>
@@ -88,18 +90,20 @@ export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardP
       <section className="centerstage">
         <div className="box monitor">
           <div className="line">
-            <h3>镜头 {num(p.index+1)}　{shot.title}</h3>
+            <h3 aria-live="polite"><span>{num(p.index+1)} / {num(p.shots.length)}</span>{shot.title}</h3>
             <StyleTabs type={p.type} change={type=>change('type',type)}/>
           </div>
           <div className={'still ratio'+p.ratio}>
-            <ShotFrame p={p} shot={shot}/>
+            <ShotFrame key={p.index} p={p} shot={shot}/>
             <span className="floater">{ratios[p.ratio]}　·　{local?(src?'本机生成':'等待生成'):'示例画面'}</span>
             <div className="subtitle" id="subtitle">{shot.caption}</div>
           </div>
           <div className="line transport">
             <div className="flex">
+              <button disabled={!p.index} aria-label="上一镜" onClick={()=>update({index:p.index-1})}><Icon name="previous"/></button>
               <button className="smallplay" onClick={()=>watch(p,p.index)} title="从当前镜头预览" aria-label="从当前镜头预览"><Icon name="play"/></button>
-              <span>{time(duration(p,p.index))} <em>/ {time(total)}</em></span>
+              <button disabled={p.index===p.shots.length-1} aria-label="下一镜" onClick={()=>update({index:p.index+1})}><Icon name="next"/></button>
+              <span>{time(starts[p.index])} <em>/ {time(total)}</em></span>
             </div>
             <button onClick={()=>watch(p)}><Icon name="circleplay"/>连播预览</button>
           </div>
@@ -109,6 +113,7 @@ export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardP
           <div className="clips landscape">{p.shots.map((s,i)=>
             <button style={{flex:s.seconds}} key={i} className={p.index===i?'current':''} title={s.title}
               aria-label={'镜头 '+num(i+1)+' '+s.title} aria-pressed={p.index===i} onClick={()=>update({index:i})}>
+              <time>{time(starts[i])}</time>
               <ShotFrame p={p} shot={s}/><small>{s.seconds}s</small>
             </button>)}</div>
         </div>
@@ -133,10 +138,10 @@ export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardP
             value={shot.caption} onChange={e=>edit({caption:e.target.value})}/></label>
           <div className="line duration">
             <ShotField label="时长" choices={[2,3,4,5,6,8,10]} value={shot.seconds} onChange={v=>edit({seconds:Number(v)})}/>
-            <button className="outline" onClick={()=>run([p.index])}><Icon name="redo"/>{retryable(shot.job)?'重试此镜':'生成此镜'}</button>
+            <button className="outline" aria-describedby="board-target" onClick={()=>run([p.index])}><Icon name="redo"/>{retryable(shot.job)?'重试此镜':'生成此镜'}</button>
           </div>
         </fieldset>
-        <p className="hint">{local?'本机 AI 根据角色图、描述、景别和运镜生成分镜图。':'演示模式仅模拟排队。台词和时长会同步到预览，画面使用预置素材。'}{' '}
+        <p className="hint"><b id="board-target">第 {num(p.index+1)} 镜</b> · {local?'本机 AI 根据角色图、描述、景别和运镜生成分镜图。':'演示模式仅模拟排队。台词和时长会同步到预览，画面使用预置素材。'}{' '}
           {src&&<a className="link" href={src} download={'分镜'+num(p.index+1)+'.png'}>下载分镜图　</a>}
           <button className="link" onClick={remove} disabled={p.shots.length<2||locked}>移除此镜</button></p>
       </aside>

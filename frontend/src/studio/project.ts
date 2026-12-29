@@ -1,4 +1,5 @@
 import type {Cut,Model} from './motion.ts'
+export const storage='manai.design.v1'
 // Persisted screen numbers 0–4 are shared with pre-P2 projects.
 export const Stage={script:0,role:1,board:2,queue:3,preview:4,motion:5,edit:6} as const
 export type Step=typeof Stage[keyof typeof Stage]
@@ -31,6 +32,7 @@ export interface Shot {
 }
 export interface Project extends Options {
   model?:Model
+  profile?:'draft'
   otherCharacter?:ImageJob
   otherLocked?:boolean
   approveOnReady?:boolean
@@ -87,7 +89,7 @@ export function makeProject(text=example, options=defaults, step:Step=Stage.boar
   const idea=text.trim()||example
   const demo=idea===example
   return {
-    ...options, idea, title:demo?'云上来信':idea.split(/[\n，。！？]/)[0].slice(0,16)||'新故事',
+    ...options, model:'wan', idea, title:demo?'云上来信':idea.split(/[\n，。！？]/)[0].slice(0,16)||'新故事',
     role:demo?'云笙':'主角', look:demo||options.engine===LOCAL?suggestLook(idea):'', shots:demo?splitStory(idea):[],
     confirmed:demo,locked:demo&&options.engine!==LOCAL,
     step:!demo?Stage.script:options.engine===LOCAL&&step>Stage.role?Stage.role:step,index:demo?2:0
