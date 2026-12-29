@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Run one ready ticket through Codex implementation, Claude review, and Codex rework.
 

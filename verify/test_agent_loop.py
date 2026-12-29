@@ -145,7 +145,7 @@ try {
 Write-Output "codex round $count"
 exit 0
 """.lstrip(),
-            "utf8",
+            "utf-8-sig",
         )
 
     def write_claude_stub(self):
@@ -189,7 +189,7 @@ if ($verdict -eq 'CHANGES_REQUESTED') {
 }
 exit 0
 """.lstrip(),
-            "utf8",
+            "utf-8-sig",
         )
 
     def run_loop(self, verdicts="APPROVED", extra_env=None, ticket=".scratch/demo/issues/01-add-widget.md"):
@@ -335,6 +335,13 @@ exit 0
     def test_implementation_report_accepts_chinese_check_record(self):
         result = self.run_loop(extra_env={"AGENT_TEST_CHECK_RECORD_REPORT": "1"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        ticket_text = (
+            self.root
+            / "repo-worktrees"
+            / "codex-demo-01-add-widget"
+            / ".scratch/demo/issues/01-add-widget.md"
+        ).read_text("utf8")
+        self.assertIn("### 检查记录", ticket_text)
 
     def test_codex_uses_explicit_full_access_for_implementation_and_rework(self):
         result = self.run_loop("CHANGES_REQUESTED,APPROVED")
