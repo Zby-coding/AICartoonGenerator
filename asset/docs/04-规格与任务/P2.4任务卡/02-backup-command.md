@@ -130,3 +130,16 @@ Blocking findings:
 ### 边界与风险
 
 无范围偏差或待决问题。禁入检查仍按文件名和扩展名识别，无法识别伪装内容；Git 历史检查扫描 `HEAD` 可达对象，不检查未引用对象。
+
+## Review — Claude Code (round 4)
+
+Verdict: CHANGES REQUESTED
+
+Claude 指出同一 Git 对象改名会遗漏旧路径，交付包可夹带 yolov3.weights 和 TensorFlow 检查点分片，已有版本的嵌套目录权限也需复核。
+
+## Implementation Report — Claude 复审跟进（第 4 轮）
+
+- 分支 `codex/p24/02-backup-command`，基线 `68ae7cb`，提交 `2a128ee`。变更 `backend/manai/backup.py`、`frontend/tests/test_p24_backup_create.py`，本卡仅追加记录。
+- 按提交检查路径，覆盖内容不变的改名和仅在合并时新增的文件。交付预检和历史检查共用权重规则。逐层检查已有版本目录权限，拒绝时复验原版本和索引不变。
+- 检查记录：合并测试首次误提交未跟踪样本，改为只暂存指定文件后，根目录运行 `python -B -X utf8 -m unittest discover -s frontend/tests -p 'test_p24*.py'`，44 项通过，0 跳过，45.036 秒。当前仓库历史扫描通过。`git diff --cached --check`、`npm.cmd --prefix frontend run check`、`npm.cmd --prefix frontend run check:docs` 均通过（6 份文档、18 个脚本）。
+- 无范围偏差或待决问题。文件名检查无法判断伪装内容。未进行工单 05 的九项目演练。
