@@ -83,6 +83,65 @@ class BackupCreateTest(unittest.TestCase):
                 self.assertEqual(fmt.read_index(self.store), index)
                 self.assertEqual(set((self.store / "versions").iterdir()), {first, second})
 
+    def test_error_after_index_replace_keeps_registered_version(self):
+        first = self.create()
+        replace = os.replace
+
+        def fail_after_replace(src, dst):
+            replace(src, dst)
+            if dst == self.store / fmt.INDEX_NAME:
+                raise OSError("after replace")
+
+        with patch.object(os, "replace", fail_after_replace):
+            with self.assertRaisesRegex(backup.BackupError, "after replace"):
+                self.create()
+        index = fmt.read_index(self.store)
+        self.assertEqual(index["previous"], first.name)
+        for version in index["versions"]:
+            fmt.validate_version(self.store / "versions" / version)
+
+    def test_manifest_is_not_a_delivery_payload(self):
+        self.create()
+        self.create()
+        index = fmt.read_index(self.store)
+        manifest = self.package / "manifest.json"
+        data = delivery.read_json(manifest)
+        for key in ("entry", "launcher"):
+            manifest.write_text(json.dumps({**data, key: "manifest.json"}))
+            with self.assertRaisesRegex(ValueError, key):
+                self.create()
+        for record in data["files"]:
+            (self.package / record["path"]).unlink()
+        manifest.write_text(json.dumps(dict(version=1, files=[], entry="manifest.json",
+                                            launcher="manifest.json")))
+        with self.assertRaisesRegex(ValueError, "entry"):
+            self.create()
+        self.assertEqual(fmt.read_index(self.store), index)
+        self.assertEqual(sorted(p.name for p in (self.store / "versions").iterdir()),
+                         sorted(index["versions"]))
+
+    def test_image_links_rejected_before_environment_manifest(self):
+        art = self.repo / "frontend/src/studio/art"
+        image = art / "keyart.png"
+        external = self.repo.parent / "private.png"
+        image.rename(external)
+        image.symlink_to(external)
+        with patch.object(backup, "_clean_head", return_value=self.git("rev-parse", "HEAD")), \
+                patch.object(delivery, "build_manifest", side_effect=AssertionError("read images")):
+            with self.subTest("file"), self.assertRaisesRegex(ValueError, "keyart.png"):
+                self.create()
+            image.unlink()
+            external.rename(image)
+            outside = self.repo.parent / "outside"
+            art.rename(outside)
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(outside), str(art))
+            else:
+                art.symlink_to(outside, target_is_directory=True)
+            with self.subTest("directory"), self.assertRaisesRegex(ValueError, "art"):
+                self.create()
+
     def test_dirty_tracked_file(self):
         (self.repo / "frontend/package.json").write_text('{"changed":true}')
         self.git("add", ".")
@@ -123,13 +182,16 @@ class BackupCreateTest(unittest.TestCase):
     def test_forbidden_delivery_files_are_rejected_before_copy(self):
         manifest = self.package / "manifest.json"
         data = delivery.read_json(manifest)
-        for name in ("model.safetensors", "Cookies", "Login Data"):
+        for name in ("model.safetensors", "Cookies", "Login Data", "pytorch_model.bin",
+                     "Login Data For Account", "python311.dll"):
             with self.subTest(name):
                 path = self.package / name
                 path.write_bytes(b"private")
                 record = dict(path=name, size=7, sha256=delivery.sha256(path))
                 manifest.write_text(json.dumps({**data, "files": data["files"] + [record]}))
-                with self.assertRaisesRegex(ValueError, name):
+                with patch.object(delivery, "sha256", side_effect=AssertionError("hashed")), \
+                        patch.object(shutil, "copyfile", side_effect=AssertionError("copied")), \
+                        self.assertRaisesRegex(ValueError, name):
                     self.create()
                 self.assertFalse(self.store.exists())
                 path.unlink()

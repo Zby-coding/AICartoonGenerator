@@ -74,14 +74,20 @@ def _clean_head(root):
 def _check_delivery(package, *, verify_hashes):
     paths = {p.relative_to(package).as_posix(): p for p in fmt._scan_tree(package)}
     for name, path in paths.items():
-        if (path.suffix.lower() in {".safetensors", ".ckpt", ".pth", ".pt", ".gguf", ".onnx"}
-                or path.name.lower() in {"cookies", "login data", "cookies.sqlite", "logins.json"}):
-            raise BackupError(f"交付包不能包含模型权重或浏览器凭据 delivery/{name}")
+        filename = path.name.lower()
+        if (path.suffix.lower() in {".safetensors", ".ckpt", ".pth", ".pt", ".gguf", ".onnx",
+                                    ".bin", ".dll", ".exe", ".pyd", ".so", ".dylib"}
+                or filename.startswith(("login data", "cookies-", "cookies.sqlite"))
+                or filename in {"cookies", "logins.json", "key4.db", "local state"}):
+            raise BackupError(f"交付包不能包含模型权重、运行库或浏览器凭据 delivery/{name}")
     manifest = fmt._read_json(package / "manifest.json", "delivery/manifest.json")
     if (not isinstance(manifest, dict) or manifest.get("version") != 1
             or not isinstance(manifest.get("files"), list) or manifest.get("missing")):
         raise BackupError("交付清单无效 delivery/manifest.json")
     expected = {name for name, path in paths.items() if path.name != "manifest.json"}
+    for key in ("entry", "launcher"):
+        if not isinstance(manifest.get(key), str) or manifest[key] not in expected:
+            raise BackupError(f"交付清单缺少 {key} 文件 {manifest.get(key)}")
     for record in manifest["files"]:
         name = fmt._safe_path(record.get("path") if isinstance(record, dict) else None)
         if name not in expected:
@@ -93,9 +99,13 @@ def _check_delivery(package, *, verify_hashes):
             raise BackupError(f"交付文件大小或 SHA-256 不符 delivery/{name}")
     if expected:
         raise BackupError(f"交付清单未登记 delivery/{min(expected)}")
-    for key in ("entry", "launcher"):
-        if not isinstance(manifest.get(key), str) or manifest[key] not in paths:
-            raise BackupError(f"交付清单缺少 {key} 文件 {manifest.get(key)}")
+
+
+def _check_image_sources(root):
+    art = root / "frontend/src/studio/art"
+    for path in (*reversed(art.parents), art, *(art / f"{name}.png" for name in fmt.IMAGE_NAMES)):
+        if fmt._is_reparse(path):
+            raise BackupError(f"前端图路径不能是符号链接或联接 {path}")
 
 
 def _smoke(stage, head):
@@ -149,6 +159,7 @@ def create(library: Path, package: Path, storage: Path, *, root=delivery.REPO) -
         _git(root, "bundle", "create", str(bundle), "HEAD")
         _git(root, "bundle", "verify", str(bundle))
         with TemporaryDirectory(dir=storage) as temp:
+            _check_image_sources(root)
             env = delivery.build_manifest(Path(temp), root=root)
             commit = env["commit"]
             if commit["head"] != head or _clean_head(root) != head:
@@ -158,6 +169,7 @@ def create(library: Path, package: Path, storage: Path, *, root=delivery.REPO) -
             dest = stage / fmt.ENVIRONMENT_FILE
             dest.parent.mkdir()
             fmt._write_json(dest, env)
+        _check_image_sources(root)
         for image in env["images"]:
             dest = stage / "frontend/art" / Path(image["path"]).name
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -176,7 +188,9 @@ def create(library: Path, package: Path, storage: Path, *, root=delivery.REPO) -
         try:
             fmt.write_index(storage, updated)
         except Exception:
-            target.rename(stage)
+            # Lock release can fail after replacement, even after another writer advances current.
+            if not fmt._present(storage / fmt.INDEX_NAME) or version not in fmt.read_index(storage)["versions"]:
+                target.rename(stage)
             raise
         return target
     finally:
