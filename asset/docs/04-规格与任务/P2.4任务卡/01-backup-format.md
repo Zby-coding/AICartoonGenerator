@@ -70,3 +70,11 @@ Non-blocking findings：
 - 非阻断 1～3 — 构建时每份载荷只读一次，后续独立验证仍重新计算摘要。拒绝 Windows 尾点、尾空格和保留设备名。补测已有清单或验证记录时不可覆盖。
 - 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`，23 项通过，无跳过。`npm run check`、`npm run check:docs`（6 份文档、18 个脚本）、`npm run build` 均通过。`npm run test:p23` 15 项通过。`npm run test:p22` 68 项单元测试、11 项媒体测试及浏览器冒烟（fixture only）通过。
 - `git diff --cached --check` 通过。对 `git diff c22c0e4...abf1eef` 做双轴复查，Standards 和 Spec 均无新增问题。未改 CLI 或执行真实资产演练。索引写入按单写者场景验证，多进程同时更新仍有丢失更新的风险。待 Claude 复审。
+
+## Implementation Report — 并发与凭据评审跟进
+
+- 分支 `codex/p24/01-backup-format`，修复提交 `f8156e8`、`4a235be`。变更文件为 `backend/manai/backup_format.py` 和 `frontend/tests/test_p24_backup_format.py`。
+- 远端地址在进入清单前拒绝 URL 中的用户名、密码等认证信息；`backup-manifest.json` 与 `verification.json` 改为不可覆盖发布，即使并发方绕过存在性预检，后写者也会失败且保留原文件。
+- `write_index` 在存储锁内检查历史并写入，只允许登记已通过 `validate_version` 的版本；并发更新同一历史时后写者明确失败，不再静默丢失成功版本。
+- 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`，27 项通过。`npm run check`、`npm run check:docs`（6 份文档、18 个脚本）、`npm run build` 均通过。`npm run test:p23` 15 项通过；`npm run test:p22` 68 项单元测试、11 项媒体测试及浏览器冒烟（fixture only）通过。
+- 偏差与待决：实现按 P2.4-SPEC 与任务卡保留全部成功版本，但 ADR-0002 仍写“只记录当前成功版本和上一成功版本”，需由 Claude 统一 ADR。索引互斥使用存储根下的 `.index.lock` 持久锁文件；版本目录本身未增加文件。
