@@ -38,3 +38,17 @@
 
 - 无范围偏差，无待决问题。只实现 create，未执行工单 05 的真实九项目演练。Windows 使用系统 PowerShell 检查 ACL，已有目录权限过宽时拒绝，不修改其权限。禁入文件按常见文件名和扩展名识别，不能识别伪装文件。
 - 演练需要额外空间容纳临时副本、展开素材和代码克隆。版本重命名与索引替换是两次操作，进程遭强制终止时可能留下未登记目录，成功版本以索引为准。
+
+## Review — Claude Code (round 1)
+
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+1. **[High] Index rollback can invalidate the current backup.** `backend/manai/backup.py:175–184`. If `write_index()` raises after `os.replace()` succeeds, such as during lock release, rollback deletes the newly indexed version. The current pointer then references a missing directory. Make promotion aware of the index commit point and test failures after replacement. Violates ticket line 18.
+
+2. **[High] Prohibited payloads enter backups.** `backend/manai/backup.py:74–79,143`. Confirmed that correctly listed `pytorch_model.bin`, `Login Data For Account`, and `python311.dll` pass validation. Reject model weights, browser credentials and runtime binaries before copying or hashing their contents. Add regression tests. Violates ticket line 16, P2.4 §4.6 and ADR-0002 §5.
+
+3. **[High] Frontend image symlinks bypass source restrictions.** `backend/manai/backup.py:152,161–166`. Environment generation hashes image paths before checking for symlinks. Copying follows those links, allowing external private files into a verified backup. Reject symlinks and junctions along image source paths before manifest generation. Add regression coverage. Violates ticket line 16 and P2.4 §4.3.
+
+4. **[Medium] Empty delivery packages can be promoted.** `backend/manai/backup.py:80–98`. Confirmed that a directory containing only `manifest.json`, with `files: []` and both `entry` and `launcher` pointing to `manifest.json`, passes validation. Require actual registered delivery entry and launcher payloads. Test rejection before promotion with existing pointers preserved. Violates ticket line 14.
