@@ -249,42 +249,70 @@ function App(){
   const upload=()=>file.current?.click()
   const home=()=>go('home')
   const showPlans=()=>go('plans')
-  const links=tabs.map(([id,label])=><button key={id} onClick={()=>go(id)} className={id===page?'sel':''}>{label}</button>)
+  const links=tabs.map(([id,label])=><button key={id} onClick={()=>go(id)} aria-current={id===page?'page':undefined}
+    className={id===page?'sel':''}>{label}</button>)
+  const navIcons={home:'film',tools:'wand',examples:'image',workflow:'layers',plans:'crown'} as const
+  const sideLinks=tabs.map(([id,label])=><button key={id} onClick={()=>go(id)} aria-current={id===page?'page':undefined}
+    className={id===page?'sel':''}>
+    <Icon name={navIcons[id as keyof typeof navIcons]}/><span>{label}</span></button>)
   const logo=<Logo home={home}/>
   const projectButton=<button onClick={projects}><Icon name="folder"/>我的项目</button>
   return <>
     <LocalTasks db={db} setDb={setDb}/>
     <BrandDefs/>
-    <header id="top">{page==='studio'&&p?
-      <div className="nav schrome">
-        <div className="crumbs">{logo}<span className="sep"/>{projectButton}<Icon name="right"/><b>{p.title}</b>
+    {page==='studio'&&p?<Studio key={db.current} modalOpen={!!overlay} library={db.list}
+      home={home}
+      topbar={<header id="top" className="commandbar">
+        <div className="crumbs">{projectButton}<Icon name="right"/><b>{p.title}</b>
           <button className="tag" title="切换生成模式" onClick={modes}>{p.engine===LOCAL?'本机 AI':'演示模式'}</button></div>
         <div className="end">
           <span className="muted saved"><Icon name="check"/><span>{saved?'已保存到本机':'仅本次有效'}</span></span>
           <button onClick={showPlans}><Icon name="crown"/>年度授权</button>
           <button className="outline" onClick={home}>返回首页</button>
         </div>
-      </div>:
-      <div className="nav wrap">
-        {logo}<nav className={menu?'opened':''}>{links}<span className="navProjects">{projectButton}</span></nav>
-        <div className="end">{projectButton}<button className="dark" onClick={()=>go('studio')}>进入工作台<Icon name="ne"/></button>
-          <button className="menu" aria-label="展开导航" aria-expanded={menu} onClick={()=>setMenu(!menu)}><Icon name="menu"/></button>
+      </header>}
+      {...{p,edit,update,run,generate,cancel,changeMode,notify,projects,upload,watch,show,close,removeShot}}/>:
+      <div className="site-shell">
+        <aside className="site-sidebar" aria-label="应用导航">
+          <div className="sidebar-brand">{logo}</div>
+          <div className="sidebar-label">工作空间</div>
+          <nav className="side-nav">{sideLinks}</nav>
+          <div className="sidebar-label sidebar-projects-label">项目</div>
+          <div className="sidebar-projects">
+            {db.list.length?db.list.map((item,index)=>({item,index})).slice(-4).reverse().map(({item,index})=>
+              <button key={index} title={item.title} onClick={()=>selectProject(index)}>
+                <span className={`project-status${item.engine===LOCAL?' is-local':''}`}/>
+                <span>{item.title}</span>
+              </button>
+            ):<span className="sidebar-empty">暂无项目</span>}
+          </div>
+          <div className="sidebar-foot">
+            <button onClick={projects}><Icon name="folder"/><span>我的项目</span></button>
+            <button className="primary" onClick={()=>go('studio')}>进入工作台<Icon name="ne"/></button>
+          </div>
+        </aside>
+        <div className="site-main">
+          <header id="top" className="mobile-top">
+            <div className="nav wrap">
+              {logo}<nav className={menu?'opened':''}>{links}<span className="navProjects">{projectButton}</span></nav>
+              <div className="end">{projectButton}<button className="dark" onClick={()=>go('studio')}>进入工作台<Icon name="ne"/></button>
+                <button className="menu" aria-label="展开导航" aria-expanded={menu} onClick={()=>setMenu(!menu)}><Icon name="menu"/></button>
+              </div>
+            </div>
+          </header>
+          {page==='home'&&<Home {...{demo,setDemo,options,setOptions,idea,setIdea,library:db.list,resume:selectProject,manageProjects:projects,showPlans,watch,openExample,start,focus,upload,notify}}/>}
+          {page==='plans'&&<Plans choose={engine=>{
+            const settings={...options,engine}
+            setOptions(settings)
+            openExample(Stage.board,settings)
+          }}/>}
+          <footer id="bottom"><div className="wrap">
+            <div>{logo}<p className="muted">短剧与漫剧创作平台</p></div>
+            <div className="footlinks">{links.slice(1)}</div>
+            <button onClick={home}>回到首页<Icon name="up"/></button>
+          </div></footer>
         </div>
       </div>}
-    </header>
-    {page==='home'&&<Home {...{demo,setDemo,options,setOptions,idea,setIdea,showPlans,watch,openExample,start,focus,upload,notify}}/>}
-    {page==='plans'&&<Plans choose={engine=>{
-      const settings={...options,engine}
-      setOptions(settings)
-      openExample(Stage.board,settings)
-    }}/>}
-    {page==='studio'&&p&&<Studio key={db.current} modalOpen={!!overlay} library={db.list}
-      {...{p,edit,update,run,generate,cancel,changeMode,notify,projects,upload,watch,show,close,removeShot}}/>}
-    {page!=='studio'&&<footer id="bottom"><div className="wrap">
-      <div>{logo}<p className="muted">短剧与漫剧创作平台</p></div>
-      <div className="footlinks">{links.slice(1)}</div>
-      <button onClick={home}>回到首页<Icon name="up"/></button>
-    </div></footer>}
     <input type="file" hidden ref={file} accept=".txt,.md,text/plain" onChange={e=>{
       const source=e.target.files?.[0]
       e.target.value=''

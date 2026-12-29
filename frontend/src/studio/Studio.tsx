@@ -1,7 +1,7 @@
 import {useLayoutEffect, useState, type ReactNode} from 'react'
 import {clearShot,duration,films,num,ratios,splitStory,steps,Stage,type Step,type Project} from './project'
 import {done,running,stateOf,stopQueue} from './queue'
-import {Frame,ShotFrame,Icon,OptionsBar,Pick,StyleTabs,type SetOption} from './ui'
+import {Frame,ShotFrame,Icon,Logo,OptionsBar,Pick,StyleTabs,type SetOption} from './ui'
 import {MotionStage,CutStage} from './MotionStage'
 import {adopted,pending,startTasks} from './motion'
 import {Board,Status} from './Board'
@@ -14,6 +14,8 @@ import {ShotPlan} from './ShotPlan'
 
 export type Overlay={title:string;body:ReactNode;wide?:boolean}
 interface Props {
+  topbar:ReactNode
+  home:()=>void
   p:Project
   library:Project[]
   edit:(change:(item:Project)=>Project)=>void
@@ -32,7 +34,7 @@ interface Props {
   removeShot:()=>void
 }
 
-export function Studio({p,library,edit,update,run,generate,cancel,changeMode,notify,projects,upload,watch,show,close,modalOpen,removeShot}:Props){
+export function Studio({topbar,home,p,library,edit,update,run,generate,cancel,changeMode,notify,projects,upload,watch,show,close,modalOpen,removeShot}:Props){
   useLayoutEffect(()=>{window.scrollTo(0,0)},[p.step])
   const [count,setCount]=useState('')
   const busy=running(p)
@@ -104,12 +106,25 @@ export function Studio({p,library,edit,update,run,generate,cancel,changeMode,not
   function openMovie(){
     show({title:'导出 MP4 成片',body:<MoviePanel p={p} complete={()=>{close();notify('已导出 MP4 成片')}}/>})
   }
-  return <main id="studio">
-    <div className={local?"stepbar six":"stepbar"}>{stages.map((i,n)=>
-      <button key={steps[i]} aria-label={steps[i]} data-short={['剧本','角色','分镜','队列','导出','动态','精剪'][i]}
-        aria-current={n===stageIndex?'step':undefined} onClick={()=>step(i)}
-        className={n===stageIndex?'now':n<stageIndex?'past':''}><span>{n<stageIndex?<Icon name="check"/>:n+1}</span>{steps[i]}</button>)}</div>
-    <div className="studioarea">
+  return <div className="studio-shell">
+    <aside className="workflow-rail" aria-label="创作导航">
+      <div className="rail-brand"><Logo home={home}/></div>
+      <div className="rail-context"><small>创作工作台</small><b>{p.title}</b><span>{local?'本机 AI':'演示模式'}</span></div>
+      <div className="stepbar-title"><span>创作流程</span><small>{Math.max(1,stageIndex+1)} / {stages.length}</small></div>
+      <nav className={local?"stepbar six":"stepbar"} aria-label="创作步骤">{stages.map((i,n)=>
+        <button key={steps[i]} aria-label={steps[i]} data-short={['剧本','角色','分镜','队列','导出','动态','精剪'][i]}
+          aria-current={n===stageIndex?'step':undefined} onClick={()=>step(i)}
+          className={n===stageIndex?'now':n<stageIndex?'past':''}><span>{n<stageIndex?<Icon name="check"/>:n+1}</span><b>{steps[i]}</b></button>)}
+      </nav>
+      <div className="rail-apps">
+        <button onClick={projects}><Icon name="folder"/>我的项目</button>
+        <button onClick={home}><Icon name="film"/>返回首页</button>
+      </div>
+    </aside>
+    <div className="studio-pane">
+      {topbar}
+      <main id="studio">
+      <div className="studioarea">
       {p.step===Stage.script&&<section className="box stage">
         <div className="line"><h2>写下你的故事</h2>
           <button className="link" disabled={busy} onClick={upload}><Icon name="plus"/>导入剧本</button>
@@ -184,8 +199,10 @@ export function Studio({p,library,edit,update,run,generate,cancel,changeMode,not
           </div>
         </div>
       </section>}
+      </div>
+      </main>
     </div>
-  </main>
+  </div>
 }
 
 interface QueueProps {
