@@ -143,3 +143,16 @@ Claude 指出同一 Git 对象改名会遗漏旧路径，交付包可夹带 yolo
 - 按提交检查路径，覆盖内容不变的改名和仅在合并时新增的文件。交付预检和历史检查共用权重规则。逐层检查已有版本目录权限，拒绝时复验原版本和索引不变。
 - 检查记录：合并测试首次误提交未跟踪样本，改为只暂存指定文件后，根目录运行 `python -B -X utf8 -m unittest discover -s frontend/tests -p 'test_p24*.py'`，44 项通过，0 跳过，45.036 秒。当前仓库历史扫描通过。`git diff --cached --check`、`npm.cmd --prefix frontend run check`、`npm.cmd --prefix frontend run check:docs` 均通过（6 份文档、18 个脚本）。
 - 无范围偏差或待决问题。文件名检查无法判断伪装内容。未进行工单 05 的九项目演练。
+
+## Review — Claude Code (round 5)
+
+Verdict: CHANGES REQUESTED
+
+Claude 确认改名、合并路径和嵌套目录复查已修复，要求覆盖 TensorFlow 的通用分片命名，并在 Windows 报出实际权限失败目录。
+
+## Implementation Report — Claude 复审跟进（第 5 轮）
+
+- 分支 `codex/p24/02-backup-command`，基线 `68ae7cb`，提交 `685ba28`。修改 `backend/manai/backup.py` 和 `frontend/tests/test_p24_backup_create.py`，本卡仅追加记录。
+- 在计算摘要和复制前拒绝以 .data-数字-of-数字 结尾的分片。PowerShell 权限检查失败时用 UTF-8 返回当前目录。中文子目录路径实测正确。
+- 检查记录：`python -B -X utf8 -m unittest discover -s frontend/tests -p test_p24_backup_create.py -k forbidden -k nested` 修复前 4 处失败，修复后 2 项通过。`python -B -X utf8 -m unittest discover -s frontend/tests -p 'test_p24*.py'` 44 项通过，0 跳过，51.660 秒。`git diff --cached --check` 和提交钩子中的类型检查、文档检查均通过。
+- 无范围偏差或待决问题。同名非权重分片也会被拒绝，未进行工单 05 的九项目演练。
