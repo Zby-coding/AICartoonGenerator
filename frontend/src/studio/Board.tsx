@@ -1,4 +1,4 @@
-import {useLayoutEffect,useRef} from 'react'
+import {useLayoutEffect,useRef,useState} from 'react'
 import {clearShot,num,ratios,time,Stage,type Project,type Shot} from './project'
 import {pending} from './motion'
 import {done,stateOf} from './queue'
@@ -33,6 +33,9 @@ function ShotField({label,choices,value,onChange}:{
 
 export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardProps){
   const board=useRef<HTMLDivElement>(null)
+  const [showList,setShowList]=useState(true)
+  const [showSettings,setShowSettings]=useState(true)
+  const [mobilePanel,setMobilePanel]=useState<'list'|'canvas'|'settings'>('canvas')
   const shot=p.shots[p.index]
   const local=p.engine===LOCAL
   const src=imageUrl(shot.job)
@@ -71,18 +74,32 @@ export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardP
       </div>
       <div className="flex">
         <Pick field="engine" value={p.engine} change={change}/>
+        <div className="panel-toggles" aria-label="显示面板">
+          <button className={showList?'is-on':''} aria-pressed={showList} onClick={()=>setShowList(!showList)}>
+            <Icon name="grid"/>分镜列表
+          </button>
+          <button className={showSettings?'is-on':''} aria-pressed={showSettings} onClick={()=>setShowSettings(!showSettings)}>
+            <Icon name="edit"/>镜头设置
+          </button>
+        </div>
         {local&&p.shots.some(s=>s.status==='已完成')&&
           <button className="outline" onClick={()=>openMotion()}><Icon name="film"/>生成动态视频</button>}
         <button className="primary" onClick={batch}><Icon name="layers"/>{done(p)?'预览成片':'批量生成'}</button>
       </div>
     </div>
-    <div className="board" ref={board}>
-      <aside className="box shotlist">
+    <div className="mobile-panel-tabs" role="tablist" aria-label="分镜工作区">
+      <button role="tab" aria-selected={mobilePanel==='list'} onClick={()=>{setShowList(true);setMobilePanel('list')}}>镜头列表</button>
+      <button role="tab" aria-selected={mobilePanel==='canvas'} onClick={()=>setMobilePanel('canvas')}>画面编辑</button>
+      <button role="tab" aria-selected={mobilePanel==='settings'} onClick={()=>{setShowSettings(true);setMobilePanel('settings')}}>镜头设置</button>
+    </div>
+    <div className={`board${showList?'':' list-hidden'}${showSettings?'':' settings-hidden'} mobile-${mobilePanel}`} ref={board}>
+      <aside className="box shotlist" hidden={!showList}>
         <div className="line"><h3>分镜列表 <small>{p.shots.length}</small></h3>
           <button className="x" title="新增镜头" aria-label="新增镜头" onClick={add}><Icon name="plus"/></button>
         </div>
         <div className="takes">{p.shots.map((s,i)=>
-          <button key={i} className={'take '+(p.index===i?'chosen':'')} aria-pressed={p.index===i} onClick={()=>update({index:i})}>
+          <button key={i} className={'take '+(p.index===i?'chosen':'')} aria-pressed={p.index===i}
+            onClick={()=>{update({index:i});setMobilePanel('canvas')}}>
             <div><ShotFrame p={p} shot={s}/><small>{num(i+1)}</small></div>
             <span><b>{s.title}</b><small>{s.scale}　·　{s.seconds} 秒</small></span>
           </button>)}</div>
@@ -118,7 +135,7 @@ export function Board({p,update,change,watch,batch,run,remove,openMotion}:BoardP
             </button>)}</div>
         </div>
       </section>
-      <aside className="box editshot">
+      <aside className="box editshot" hidden={!showSettings}>
         <div className="line"><h3>镜头设置</h3><Status label={stateOf(shot)}/></div>
         {local&&<details className="cue-detail">
           <summary>本镜出镜清单 · {presenceLabels[cueFor(p,shot).presence]}</summary>
