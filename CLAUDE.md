@@ -24,4 +24,4 @@ The tracker uses the five canonical labels from `triage-labels.md`. See `docs/ag
 
 ### Domain docs
 
-This repo uses single-context domain docs: `GLOSSARY.md` and `docs/adr/`. See `docs/agents/domain.md`.
+This repo uses single-context domain docs: `asset/docs/01-产品与术语/GLOSSARY.md` and `asset/docs/04-规格与任务/ADR-*.md`. See `docs/agents/domain.md`.
