@@ -70,6 +70,7 @@ if (Test-Path -LiteralPath $count_file) { $count = [int](Get-Content -LiteralPat
 $count++
 [IO.File]::WriteAllText($count_file, "$count")
 [IO.File]::WriteAllText((Join-Path $state "codex-prompt-$count.txt"), $prompt)
+[IO.File]::WriteAllText((Join-Path $state "codex-args-$count.txt"), ($args -join "`n"))
 $cd_index = [Array]::IndexOf($args, '--cd')
 if ($cd_index -lt 0) { throw 'missing --cd' }
 $worktree = $args[$cd_index + 1]
@@ -106,7 +107,7 @@ try {
         if ($env:AGENT_TEST_CHECK_RECORD_REPORT -eq '1') {
             $report = $report.Replace(
                 '- Commands run: agent-loop unittest',
-                "### 检查记录`n`n- 运行 unittest 命令"
+                "### 检查记录`n`n- unittest: 15 passed"
             )
         }
     }
@@ -334,6 +335,13 @@ exit 0
     def test_implementation_report_accepts_chinese_check_record(self):
         result = self.run_loop(extra_env={"AGENT_TEST_CHECK_RECORD_REPORT": "1"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_codex_uses_explicit_full_access_for_implementation_and_rework(self):
+        result = self.run_loop("CHANGES_REQUESTED,APPROVED")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for round_number in (1, 2):
+            args = (self.state / f"codex-args-{round_number}.txt").read_text("utf8")
+            self.assertIn("--sandbox\ndanger-full-access", args)
 
     def test_stale_status_in_comments_is_ignored(self):
         ticket = self.repo / ".scratch" / "demo" / "issues" / "01-add-widget.md"
