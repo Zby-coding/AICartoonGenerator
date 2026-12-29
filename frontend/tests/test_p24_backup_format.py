@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,6 +75,49 @@ def make_version(root: Path, version_id: str = "v1", *, dirty: bool = False, ver
 
 
 class BackupManifestTest(unittest.TestCase):
+    def test_rejects_unscanned_paths_before_reading_payloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v1"
+            manifest, _ = make_version(root)
+            manifest["files"].append(dict(manifest["files"][0], path="delivery/missing"))
+            manifest["counts"]["files"] += 1
+            manifest["counts"]["delivery"] += 1
+            with patch.object(Path, "open", side_effect=AssertionError("提前读取载荷")):
+                with self.assertRaisesRegex(BackupError, "delivery/missing"):
+                    validate_manifest(manifest, root)
+
+    def test_build_reads_each_payload_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v1"
+            opened = []
+            original = Path.open
+
+            def track_open(path, mode="r", *args, **kwargs):
+                if mode == "rb":
+                    opened.append(path.relative_to(root).as_posix())
+                return original(path, mode, *args, **kwargs)
+
+            with patch.object(Path, "open", track_open):
+                manifest, _ = make_version(root, verify=False)
+            self.assertCountEqual(opened, [record["path"] for record in manifest["files"]])
+
+    def test_existing_manifest_and_verification_are_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v1"
+            manifest, verification = make_version(root)
+            record = root / "verification.json"
+            metadata = root / "backup-manifest.json"
+            before = record.read_bytes()
+            with self.assertRaisesRegex(BackupError, "已存在"):
+                write_verification(root, verified_at=manifest["created_at"], checks=verification["checks"])
+            self.assertEqual(record.read_bytes(), before)
+            for existing in (metadata, record):
+                before = existing.read_bytes()
+                with self.assertRaisesRegex(BackupError, "已存在"):
+                    build_manifest(root, version_id="v2", created_at=manifest["created_at"], commit=COMMIT)
+                self.assertEqual(existing.read_bytes(), before)
+                existing.unlink()
+
     def test_builds_fixed_version_layout_and_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "v1"
@@ -108,6 +152,15 @@ class BackupManifestTest(unittest.TestCase):
             self.assertEqual(verification["status"], "success")
             self.assertEqual(read_verification(root), verification)
             self.assertEqual(validate_version(root)["version"], "v1")
+
+    def test_windows_aliases_are_rejected_before_disk_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v1"
+            manifest, _ = make_version(root)
+            for alias in ("foo.", "foo./bar", "foo /bar", "NUL.txt", "com1/file", "AUX"):
+                manifest["files"][0]["path"] = "delivery/" + alias
+                with self.subTest(alias=alias), self.assertRaisesRegex(BackupError, "Windows"):
+                    validate_manifest(manifest, root)
 
     def test_rejects_absolute_parent_duplicate_and_platform_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -160,6 +213,26 @@ class BackupManifestTest(unittest.TestCase):
                 validate_manifest(changed, root)
             self.assertIn("计数", str(caught.exception))
 
+    def test_rejects_unknown_fields_and_requires_explicit_remote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v1"
+            manifest, verification = make_version(root)
+            for record in (manifest, manifest["commit"], manifest["files"][0]):
+                record["weights"] = "unexpected"
+                with self.subTest(fields=list(record)), self.assertRaises(BackupError):
+                    validate_manifest(manifest, root)
+                del record["weights"]
+            del manifest["commit"]["remote"]
+            with self.assertRaises(BackupError):
+                validate_manifest(manifest, root)
+            manifest["commit"]["remote"] = None
+            validate_manifest(manifest, root)
+            write(root / "verification.json", dict(verification, credentials="unexpected"))
+            with self.assertRaises(BackupError):
+                read_verification(root)
+            with self.assertRaises(BackupError):
+                validate_index(dict(new_index(), credentials="unexpected"))
+
     def test_rejects_unknown_format_and_unlisted_model_weight_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "v1"
@@ -174,6 +247,22 @@ class BackupManifestTest(unittest.TestCase):
             with self.assertRaises(BackupError) as caught:
                 validate_manifest(manifest, root)
             self.assertIn("backend/models/w.safetensors", str(caught.exception))
+
+    def test_filesystem_failures_report_backup_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v1"
+            manifest, _ = make_version(root)
+            with patch.object(Path, "is_dir", side_effect=PermissionError("denied")):
+                with self.assertRaisesRegex(BackupError, "v1"):
+                    validate_manifest(manifest, root)
+            with patch("os.scandir", side_effect=PermissionError("denied")):
+                with self.assertRaisesRegex(BackupError, "v1"):
+                    validate_manifest(manifest, root)
+            with patch.object(Path, "open", side_effect=FileNotFoundError("gone")):
+                with self.assertRaisesRegex(BackupError, "code/repo.bundle"):
+                    validate_manifest(manifest, root)
+            with self.assertRaisesRegex(BackupError, "index.json"):
+                write_index(root / "code/repo.bundle/storage", new_index())
 
     def test_rejects_symlink_in_version_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -196,7 +285,13 @@ class BackupManifestTest(unittest.TestCase):
             manifest, _ = make_version(root)
             outside = Path(tmp) / "outside"
             write(outside / "secret.txt", b"secret")
-            link = root / "frontend/art/linked"
+            link = root / "delivery/linked"
+            manifest["files"].append({
+                "path": "delivery/linked/secret.txt", "size": 6,
+                "sha256": hashlib.sha256(b"secret").hexdigest(),
+            })
+            manifest["counts"]["files"] += 1
+            manifest["counts"]["delivery"] += 1
             result = subprocess.run(
                 ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
                 capture_output=True,
@@ -207,8 +302,9 @@ class BackupManifestTest(unittest.TestCase):
             if result.returncode:
                 self.skipTest(result.stdout + result.stderr)
             try:
-                with self.assertRaises(BackupError) as caught:
-                    validate_manifest(manifest, root)
+                with patch.object(Path, "open", side_effect=AssertionError("提前读取载荷")):
+                    with self.assertRaises(BackupError) as caught:
+                        validate_manifest(manifest, root)
                 self.assertIn("符号链接", str(caught.exception))
             finally:
                 os.rmdir(link)
@@ -222,6 +318,16 @@ class BackupManifestTest(unittest.TestCase):
             self.assertIn("目录", str(caught.exception))
             with self.assertRaises(BackupError):
                 read_verification(root)
+
+    def test_dirty_manifest_invalidates_existing_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v1"
+            manifest, _ = make_version(root)
+            manifest["commit"]["dirty"] = True
+            write(root / "backup-manifest.json", manifest)
+            for reader in (read_verification, validate_version):
+                with self.assertRaisesRegex(BackupError, "工作树"):
+                    reader(root)
 
     def test_success_requires_clean_commit_and_passed_verification(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -272,6 +378,20 @@ class BackupManifestTest(unittest.TestCase):
 
 
 class BackupIndexTest(unittest.TestCase):
+    def test_index_writes_preserve_success_history_in_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp) / "storage"
+            first = dict(new_index(), versions=["v1"], current="v1")
+            second = dict(first, versions=["v1", "v2"], previous="v1", current="v2")
+            write_index(storage, first)
+            write_index(storage, second)
+            before = (storage / "index.json").read_bytes()
+            reordered = dict(second, versions=["v2", "v1"], previous="v2", current="v1")
+            for stale in (new_index(), first, reordered):
+                with self.assertRaises(BackupError):
+                    write_index(storage, stale)
+                self.assertEqual((storage / "index.json").read_bytes(), before)
+
     def test_first_and_consecutive_success_advance_current_and_previous(self):
         with tempfile.TemporaryDirectory() as tmp:
             storage = Path(tmp) / "storage"
@@ -365,6 +485,8 @@ class BackupIndexTest(unittest.TestCase):
             write(storage / "index.json", "{not json")
             with self.assertRaises(BackupError):
                 read_index(storage)
+            with self.assertRaises(BackupError):
+                write_index(storage, new_index())
 
 
 if __name__ == "__main__":

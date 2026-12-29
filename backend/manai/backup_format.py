@@ -1,11 +1,12 @@
 """P2.4 complete-backup layout, version manifests and success-version index."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import stat
 import tempfile
@@ -41,24 +42,38 @@ def _check(condition, message):
         raise BackupError(message)
 
 
+def _fields(value, expected, label):
+    _check(isinstance(value, dict), f"{label}不是对象")
+    _check(value.keys() == expected, f"{label}字段不完整或包含未知字段")
+
+
 def _format(value, label):
     _check(type(value) is int and value == FORMAT, f"{label} 格式版本无效 {value!r}")
 
 
-def _is_reparse(path: Path) -> bool:
-    if path.is_symlink():
-        return True
+@contextmanager
+def _file_errors(path):
     try:
-        metadata = os.stat(path, follow_symlinks=False)
-    except OSError:
+        yield
+    except OSError as error:
+        raise BackupError(f"无法访问 {path}: {error}") from error
+
+
+def _is_reparse(path: Path) -> bool:
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
         return False
+    except OSError as error:
+        raise BackupError(f"无法检查 {path}: {error}") from error
     attributes = getattr(metadata, "st_file_attributes", 0)
     marker = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    return bool(attributes & marker)
+    return stat.S_ISLNK(metadata.st_mode) or bool(attributes & marker)
 
 
 def _present(path: Path) -> bool:
-    return path.exists() or _is_reparse(path)
+    with _file_errors(path):
+        return path.exists() or _is_reparse(path)
 
 
 def _text(value, name):
@@ -82,7 +97,7 @@ def _timestamp(value, name):
 
 def _version_id(value):
     _check(
-        isinstance(value, str) and VERSION_RE.fullmatch(value),
+        isinstance(value, str) and VERSION_RE.fullmatch(value) and not PureWindowsPath(value).is_reserved(),
         f"备份版本号无效 {value!r}",
     )
     return value
@@ -98,9 +113,14 @@ def _safe_path(value):
         and all(ord(character) >= 32 for character in value),
         f"备份路径必须是相对路径 {value}",
     )
+    parts = value.split("/")
     _check(
-        all(part not in ("", ".", "..") for part in value.split("/")),
+        all(part not in ("", ".", "..") for part in parts),
         f"备份路径不能包含 ..、. 或空路径段 {value}",
+    )
+    _check(
+        all(not part.endswith((".", " ")) and not PureWindowsPath(part).is_reserved() for part in parts),
+        f"备份路径包含 Windows 别名或保留设备名 {value}",
     )
     return value
 
@@ -114,11 +134,11 @@ def _read_json(path: Path, label: str):
 
 
 def _write_json(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _check(not _is_reparse(path), f"{path.name} 不能是符号链接或联接")
     text = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     temporary = None
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _check(not _is_reparse(path), f"{path.name} 不能是符号链接或联接")
         handle, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
         with os.fdopen(handle, "w", encoding="utf8", newline="\n") as stream:
             stream.write(text)
@@ -126,21 +146,30 @@ def _write_json(path: Path, data) -> None:
     except OSError as error:
         raise BackupError(f"无法写入 {path.name}: {error}") from error
     finally:
-        if temporary and os.path.exists(temporary):
-            os.unlink(temporary)
+        if temporary:
+            with _file_errors(temporary):
+                Path(temporary).unlink(missing_ok=True)
+
+
+def _check_root(root: Path) -> None:
+    with _file_errors(root):
+        _check(not _is_reparse(root) and root.is_dir(), f"版本目录无效 {root}")
 
 
 def _scan_tree(root: Path) -> list[Path]:
-    _check(root.is_dir() and not _is_reparse(root), f"版本目录无效 {root}")
+    _check_root(root)
+    with _file_errors(root):
+        resolved_root = root.resolve(strict=True)
     found = []
 
     def visit(directory: Path):
-        with os.scandir(directory) as entries:
+        with _file_errors(directory), os.scandir(directory) as entries:
             for entry in entries:
                 path = Path(entry.path)
                 relative = path.relative_to(root).as_posix()
                 if _is_reparse(path):
                     raise BackupError(f"版本目录包含符号链接或联接 {relative}")
+                _check(path.resolve(strict=True).is_relative_to(resolved_root), f"路径超出版本目录 {relative}")
                 if entry.is_dir(follow_symlinks=False):
                     visit(path)
                 elif entry.is_file(follow_symlinks=False):
@@ -183,8 +212,7 @@ def _counts(paths: list[str]) -> dict:
 
 
 def _validate_counts(value, expected: dict) -> None:
-    _check(isinstance(value, dict), "备份文件计数不是对象")
-    _check(set(value) == set(expected), "备份文件计数字段不完整或包含未知字段")
+    _fields(value, expected.keys(), "备份文件计数")
     for key, number in expected.items():
         _check(
             type(value.get(key)) is int and value.get(key) == number,
@@ -193,7 +221,7 @@ def _validate_counts(value, expected: dict) -> None:
 
 
 def _validate_commit(value) -> dict:
-    _check(isinstance(value, dict), "提交信息不是对象")
+    _fields(value, {"head", "branch", "remote", "dirty"}, "提交信息")
     head = value.get("head")
     _check(isinstance(head, str) and COMMIT_RE.fullmatch(head), f"提交号无效 {head!r}")
     branch = _text(value.get("branch"), "分支")
@@ -207,16 +235,15 @@ def _validate_commit(value) -> dict:
 
 
 def _validate_inputs(value) -> dict:
-    _check(isinstance(value, dict), "输入来源不是对象")
     expected = _expected_inputs()
-    _check(set(value) == set(expected), "输入来源字段不完整或包含未知字段")
+    _fields(value, expected.keys(), "输入来源")
     for key, expected_value in expected.items():
         _check(value.get(key) == expected_value, f"输入来源 {key} 无效")
     return deepcopy(expected)
 
 
 def _validate_file_record(value, index: int) -> dict:
-    _check(isinstance(value, dict), f"第 {index} 个文件记录不是对象")
+    _fields(value, {"path", "size", "sha256"}, f"第 {index} 个文件记录")
     path = _safe_path(value.get("path"))
     size = value.get("size")
     _check(type(size) is int and size >= 0, f"{path} 大小无效")
@@ -236,8 +263,7 @@ def _validate_allowed(paths: list[str]) -> None:
 
 def validate_manifest(manifest, root: Path) -> dict:
     root = Path(root)
-    _check(root.is_dir() and not _is_reparse(root), f"版本目录无效 {root}")
-    _check(isinstance(manifest, dict), "备份清单不是对象")
+    _fields(manifest, {"format", "version", "created_at", "commit", "inputs", "counts", "files"}, "备份清单")
     _format(manifest.get("format"), "备份清单")
     version_id = _version_id(manifest.get("version"))
     created_at = _timestamp(manifest.get("created_at"), "创建时间")
@@ -264,17 +290,18 @@ def validate_manifest(manifest, root: Path) -> dict:
     counts = _counts(paths)
     _validate_counts(manifest.get("counts"), counts)
 
-    actual = _payload_paths(root)
+    actual = set(_payload_paths(root))
+    missing = sorted(seen - actual)
+    _check(not missing, f"备份缺少文件 {missing[0] if missing else ''}")
+    extra = sorted(actual - seen)
+    _check(not extra, f"备份包含清单未登记的文件 {extra[0] if extra else ''}")
+
     for record in files:
         path = root / record["path"]
-        _check(path.is_file() and not _is_reparse(path), f"备份缺少文件 {record['path']}")
-        _check(path.stat().st_size == record["size"], f"{record['path']} 大小不一致")
-        _check(checksum(path) == record["sha256"], f"{record['path']} 摘要不一致")
-
-    extra = sorted(set(actual) - seen)
-    _check(not extra, f"备份包含清单未登记的文件 {extra[0] if extra else ''}")
-    missing = sorted(seen - set(actual))
-    _check(not missing, f"备份缺少文件 {missing[0] if missing else ''}")
+        with _file_errors(record["path"]):
+            _check(not _is_reparse(path), f"备份包含符号链接或联接 {record['path']}")
+            _check(path.stat().st_size == record["size"], f"{record['path']} 大小不一致")
+            _check(checksum(path) == record["sha256"], f"{record['path']} 摘要不一致")
 
     return {
         "format": FORMAT,
@@ -289,7 +316,7 @@ def validate_manifest(manifest, root: Path) -> dict:
 
 def build_manifest(root: Path, *, version_id: str, created_at: str, commit: dict) -> dict:
     root = Path(root)
-    _check(root.is_dir() and not _is_reparse(root), f"版本目录无效 {root}")
+    _check_root(root)
     _check(
         not _present(root / MANIFEST_NAME),
         f"备份清单已存在 {MANIFEST_NAME}",
@@ -303,18 +330,17 @@ def build_manifest(root: Path, *, version_id: str, created_at: str, commit: dict
     commit = _validate_commit(commit)
 
     paths = _payload_paths(root)
+    for relative in paths:
+        _safe_path(relative)
     _validate_allowed(paths)
     for required in REQUIRED_FILES:
         _check(required in paths, f"备份缺少文件 {required}")
 
-    files = [
-        {
-            "path": relative,
-            "size": (root / relative).stat().st_size,
-            "sha256": checksum(root / relative),
-        }
-        for relative in paths
-    ]
+    files = []
+    for relative in paths:
+        path = root / relative
+        with _file_errors(relative):
+            files.append({"path": relative, "size": path.stat().st_size, "sha256": checksum(path)})
     manifest = {
         "format": FORMAT,
         "version": version_id,
@@ -324,19 +350,18 @@ def build_manifest(root: Path, *, version_id: str, created_at: str, commit: dict
         "counts": _counts(paths),
         "files": files,
     }
-    manifest = validate_manifest(manifest, root)
     _write_json(root / MANIFEST_NAME, manifest)
     return manifest
 
 
 def read_manifest(root: Path) -> dict:
     root = Path(root)
-    _check(root.is_dir() and not _is_reparse(root), f"版本目录无效 {root}")
+    _check_root(root)
     return validate_manifest(_read_json(root / MANIFEST_NAME, MANIFEST_NAME), root)
 
 
 def validate_verification(value, version_id: str | None = None) -> dict:
-    _check(isinstance(value, dict), "verification.json 不是对象")
+    _fields(value, {"format", "version", "verified_at", "status", "checks"}, VERIFICATION_NAME)
     _format(value.get("format"), "verification.json")
     version = _version_id(value.get("version"))
     if version_id is not None:
@@ -384,22 +409,20 @@ def write_verification(root: Path, *, verified_at: str, checks: list[str]) -> di
 
 
 def _read_verification(root: Path, manifest: dict) -> dict:
+    _check(root.name == manifest["version"], f"版本目录名与清单版本不一致 {root.name} != {manifest['version']}")
+    _check(manifest["commit"]["dirty"] is False, "成功版本不能来自有改动的工作树")
     value = _read_json(root / VERIFICATION_NAME, VERIFICATION_NAME)
     return validate_verification(value, manifest["version"])
 
 
 def read_verification(root: Path) -> dict:
     root = Path(root)
-    manifest = read_manifest(root)
-    _check(root.name == manifest["version"], f"版本目录名与清单版本不一致 {root.name} != {manifest['version']}")
-    return _read_verification(root, manifest)
+    return _read_verification(root, read_manifest(root))
 
 
 def validate_version(root: Path) -> dict:
     root = Path(root)
     manifest = read_manifest(root)
-    _check(root.name == manifest["version"], f"版本目录名与清单版本不一致 {root.name} != {manifest['version']}")
-    _check(manifest["commit"]["dirty"] is False, "成功版本不能来自有改动的工作树")
     _read_verification(root, manifest)
     return manifest
 
@@ -409,7 +432,7 @@ def new_index() -> dict:
 
 
 def validate_index(value) -> dict:
-    _check(isinstance(value, dict), "index.json 不是对象")
+    _fields(value, new_index().keys(), INDEX_NAME)
     _format(value.get("format"), "index.json")
     raw_versions = value.get("versions")
     _check(isinstance(raw_versions, list), "index.json versions 不是数组")
@@ -452,12 +475,10 @@ def read_index(storage: Path) -> dict:
 def write_index(storage: Path, index: dict) -> dict:
     storage = Path(storage)
     _check(not _is_reparse(storage), f"存储目录不能是符号链接或联接 {storage}")
-    if storage.exists():
-        _check(storage.is_dir(), f"存储目录无效 {storage}")
-    else:
-        storage.mkdir(parents=True, exist_ok=True)
-    _check(storage.is_dir(), f"存储目录无效 {storage}")
     normalized = validate_index(index)
+    if _present(storage / INDEX_NAME):
+        history = read_index(storage)["versions"]
+        _check(normalized["versions"][:len(history)] == history, "index.json 必须按原顺序保留全部成功版本")
     _write_json(storage / INDEX_NAME, normalized)
     return normalized
 
