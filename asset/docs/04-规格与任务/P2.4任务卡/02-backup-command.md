@@ -101,3 +101,15 @@ Blocking findings:
 ### 边界与风险
 
 无范围偏差或待决问题。按文件名和扩展名拦截，无法识别伪装内容，普通 HDF5 文件也会被拒绝。存储路径上存在同名备份清单时保守拒绝。未执行工单 05 的真实九项目演练。
+
+## Review — Claude Code (round 3)
+
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+1. **[High] Prohibited delivery payloads remain accepted.** `backend/manai/backup.py:74–82,157–160`. Both validation passes accepted correctly registered `model.keras`, `signons.sqlite`, and `libpython3.11.so.1.0` in an in-memory check. These files reach copying and hashing. Reject prohibited model weights, browser credentials and runtime libraries before reading their contents. Add regression tests. Violates ticket line 16, P2.4 §4.6 and ADR-0002 §5.
+
+2. **[High] Git history bypasses prohibited-content restrictions.** `backend/manai/backup.py:161–164`. Bundling `HEAD` includes reachable historical objects without checking prohibited payloads. A committed `model.safetensors` deleted in a later commit remains recoverable from the bundle despite a clean working tree. Reject creation when required Git history contains prohibited payloads. Add regression coverage preserving existing pointers. Violates P2.4 completion criterion line 162.
+
+3. **[Medium] Existing version permissions are never revalidated.** `backend/manai/backup.py:143–152`. Granting `Everyone` read access directly on an existing successful version leaves storage-root and parent-directory checks passing. Index publication validates historical contents without checking their ACLs. Reject creation when an indexed version violates the current-user-only permission requirement, preserving existing versions and pointers. Add regression coverage. Violates ticket lines 14 and 19 and P2.4 §4.6.
