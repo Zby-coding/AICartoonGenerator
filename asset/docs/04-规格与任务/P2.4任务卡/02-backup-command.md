@@ -18,3 +18,23 @@
 - [ ] 任一步失败时不登记成功版本、不改变当前/上一成功版本、不删除任何已有版本；磁盘不足或复制失败时明确报错。
 - [ ] 存储目录位于仓库内或权限不满足时拒绝创建；Windows 目录 ACL 仅允许当前用户访问。
 - [ ] 测试覆盖小样本打包、脏工作树拒绝、仓库内存储拒绝、缺失交付文件、权限失败和失败后指针不变。
+
+## Comments
+
+## Implementation Report
+
+- 分支 `codex/p24/02-backup-command`，基线 `68ae7cbf50c31b0284ef4a1ef9b2d611dbd3e208`，实现提交 `0196e9a50aeee6ac6faafcef7e4a5fc14a689ddc`。本报告单独提交。
+- 变更文件为 `backend/manai/__main__.py`（命令参数与分派）、`backend/manai/backup.py`（预检、打包、隔离恢复与晋升）、`frontend/tests/test_p24_backup_create.py`（9 项测试）和本卡 `asset/docs/04-规格与任务/P2.4任务卡/02-backup-command.md`（仅追加报告）。
+- 在存储内暂存并重新读取清单校验摘要，复制到隔离目录后复验、调用工作台归档恢复逻辑、克隆 Git bundle 并核对 HEAD。全部通过才写验证记录、重命名版本目录并原子更新索引。测试覆盖连续成功、复制错误、恢复失败及索引写入失败，失败后两份已有版本和索引均保留。
+
+### 检查记录
+
+- 在 `frontend/` 运行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`。首次因尚无 backup 模块出现 1 个导入错误，既有 27 项通过。新增禁入文件测试先复现误收权重，修复后全套 36 项通过，0 跳过，耗时 20.816 秒。当前未定义 npm 的 test:p24 脚本，接入归工单 04。
+- 在 `backend/` 运行 `python -B -m manai backup create --help` 返回 0。另用 `archive.backup` 和 `delivery.package` 生成临时样本，运行 `python -B -m manai backup create --library <临时目录>/library.zip --delivery <临时目录>/delivery --storage <临时目录>/storage` 返回 0。实际工作树提交为 `0196e9a`，`validate_version` 复验 10 个文件（项目库 1、交付 3、代码 1、环境 1、图片 4）。`icacls <版本目录>` 仅列当前用户 (OI)(CI)(F)，成功 1、失败 0。
+- 依赖准备时根目录的 `npm.cmd --prefix frontend ci --no-audit --no-fund` 因缺锁文件失败，带前缀的 install 未找到根 package.json。进入 `frontend/` 后执行 `npm.cmd install --no-package-lock --no-audit --no-fund --prefer-offline` 成功安装 21 个包。
+- 在 `frontend/` 运行 `npm.cmd run build` 通过（49 个模块），`npm.cmd run test:p23` 15 项通过，`npm.cmd run test:p22` 68 项单元测试、11 项媒体测试及浏览器冒烟通过。提交前 `git diff --cached --check` 通过，提交钩子 `npm --prefix frontend run check` 和 `npm --prefix frontend run check:docs` 通过（6 份文档、18 个脚本）。
+
+### 边界与风险
+
+- 无范围偏差，无待决问题。只实现 create，未执行工单 05 的真实九项目演练。Windows 使用系统 PowerShell 检查 ACL，已有目录权限过宽时拒绝，不修改其权限。禁入文件按常见文件名和扩展名识别，不能识别伪装文件。
+- 演练需要额外空间容纳临时副本、展开素材和代码克隆。版本重命名与索引替换是两次操作，进程遭强制终止时可能留下未登记目录，成功版本以索引为准。
