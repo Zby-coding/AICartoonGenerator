@@ -78,3 +78,16 @@ Non-blocking findings：
 - `write_index` 在存储锁内检查历史并写入，只允许登记已通过 `validate_version` 的版本；并发更新同一历史时后写者明确失败，不再静默丢失成功版本。
 - 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`，27 项通过。`npm run check`、`npm run check:docs`（6 份文档、18 个脚本）、`npm run build` 均通过。`npm run test:p23` 15 项通过；`npm run test:p22` 68 项单元测试、11 项媒体测试及浏览器冒烟（fixture only）通过。
 - 偏差与待决：实现按 P2.4-SPEC 与任务卡保留全部成功版本，但 ADR-0002 仍写“只记录当前成功版本和上一成功版本”，需由 Claude 统一 ADR。索引互斥使用存储根下的 `.index.lock` 持久锁文件；版本目录本身未增加文件。
+
+## Review — Claude Code
+
+Verdict: APPROVED
+
+审查范围：`codex/p24/01-backup-format` 分支 `214c7ad` 相对基线 `7090adc`，对照工单 01 与 P2.4-SPEC §4.2～§4.4、§5。两轴复查通过：Standards 无阻断，Spec 无阻断；此前 5 项阻断与并发、凭据、不可覆盖问题均确认修复，27 项 P2.4 单元测试通过。
+
+非阻断说明：
+
+- ADR-0002 已在 master 统一为“记录当前成功版本、上一成功版本和全部成功版本”（`bbbbfd1`）。
+- 不可覆盖发布使用 `os.link`，在不支持硬链接的文件系统（如 exFAT/FAT32 移动盘）会失败；迁移到移动盘时需重新验证。
+- 存储根会保留 `.index.lock` 锁文件；版本目录内未新增文件。
+- 额外空目录不会被执行树扫描拒绝；后续如需严格固定布局可再收紧。
