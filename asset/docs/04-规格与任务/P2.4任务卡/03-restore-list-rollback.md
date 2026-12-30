@@ -1,20 +1,70 @@
 # 03 · 校验、恢复与列表
 
-**What to build**　让操作者能校验任意版本、列出当前和上一成功版本，并把版本恢复到新的空目录而不覆盖现有项目。
+**What to build**　让操作者能校验任意版本、列出当前和上一成功版本，并把版本（含回滚到上一成功版本）恢复到新的空目录而不覆盖现有项目或指针。
 
-**Blocked by**　01
+**Blocked by**　01、02
 
 **Status:** ready-for-agent
 
-**定稿依据**　P2.4 §4.4～§4.5、§4.7
+**定稿依据**　P2.4 §4.3～§4.7、§5，ADR-0002，术语表「完整备份 / 成功版本 / 当前成功版本 / 上一成功版本 / 隔离恢复」
+
+## 定稿范围与边界（2026-12-30 用户确认）
+
+- 本卡实现 `verify`、`restore`、`list` 三个功能及其最小 CLI 接入，不实现文档、`npm run test:p24`、CI 或真实九项目验收（分别归 04、05）。
+- P2.4 全程无 GPU/模型推理任务。本卡测试只用小样本临时目录 fixture，最小化临时副本数量；不触碰真实 E 盘备份、真实项目库或模型权重。
+- 协同方式：本卡由 `agent-loop.ps1` 交给 Codex 在 `codex/p24/03-restore-list-rollback` 独立 worktree 实现，Claude 按 Standards + Spec 两轴审核，批准前不合并、不修改 `master`。
 
 ## 验收标准
 
-- [ ] `python -m manai backup verify <版本目录>` 校验版本清单、全部文件大小与 SHA-256、项目库 ZIP、P2.3 交付清单、Git bundle 和环境清单。
-- [ ] 项目库 ZIP 通过现有归档逻辑在临时目录恢复校验；Git bundle 通过 `git bundle verify` 和临时克隆核对记录提交；缺文件或摘要不一致时报出具体相对路径。
-- [ ] `verify` 为只读操作，不修改版本目录、`index.json` 或当前/上一成功版本。
-- [ ] `python -m manai backup restore <版本目录> --out <新目录>` 先校验源版本，再恢复到不存在或为空的新目录，包含项目库 ZIP、交付包、代码包克隆、环境清单和四张图，并再次核对摘要。
-- [ ] `restore` 拒绝非空目标目录；不修改源版本、存储索引或现有项目。回滚到上一成功版本使用同一恢复入口，只生成新副本，不切换当前/上一成功版本。
-- [ ] `python -m manai backup list --storage <独立存储目录>` 显示当前成功版本、上一成功版本和全部成功版本；未通过验证的暂存或失败目录不显示为成功版本。
-- [ ] 索引缺失或损坏时 `list` 明确报错，不猜测或伪造成功版本。
-- [ ] 测试覆盖删除文件、篡改字节、损坏 Git bundle、非空输出目录、源版本不变、上一成功版本不变和列表标记。
+### 1. CLI 最小接入（`backend/manai/__main__.py`）
+
+- [ ] `python -m manai backup verify <版本目录>`、`python -m manai backup restore <版本目录> --out <新目录>`、`python -m manai backup list --storage <独立存储目录>` 在 `backend/` 下可执行。
+- [ ] 本卡只增加这三个子命令的 parser、`--out`/`--storage` 必填参数与 `main()` 分派；保留现有 `create` 参数与行为。`--help` 可用，非法/缺失参数与非零失败由 `argparse`/异常退出保证非零退出码。文案统一与中文参数提示打磨归 04，本卡不做无关重构。
+- [ ] 成功返回退出码 0 并输出简明结果；任何校验、恢复或列表失败返回非零退出码（复用 `__main__.py` 现有异常出口或等价处理），失败时不打印虚假成功提示。
+
+### 2. `verify`（只读、独立复核）
+
+- [ ] 先复用 `backup_format.validate_version(root)`（覆盖版本清单、`verification.json`、目录名与版本号一致、`commit.dirty is False`、全部载荷路径/计数/大小/SHA-256、符号链接与 Windows 联接拒绝）；不信任历史 `verification.json` 代替本次复核。
+- [ ] 交付包复用 `backup.py` 的 `_check_delivery(root / DELIVERY_DIR, verify_hashes=True)`，核对 `delivery/manifest.json`、entry/launcher 及禁入文件规则。
+- [ ] 项目库 ZIP 复用 `archive.restore` 在**系统临时目录**内恢复校验。调用时 `jobs` 命名空间须满足：`root` 指向该临时目录下已存在的空目录、`jobs={}`、`lock` 为已创建锁实例（`archive.restore` 内部会执行 `TemporaryDirectory(dir=jobs.root)`）。临时目录退出即清理，不留在版本目录或存储目录。
+- [ ] Git bundle 复用 `_git` 或等价子进程执行 `git bundle verify <root/code/repo.bundle>`，并克隆到系统临时目录，断言克隆 `HEAD`（完整 40 位 SHA）与 `manifest["commit"]["head"]` 解析出的完整提交号一致（禁止短 SHA 字符串直接等值比较）。
+- [ ] 环境清单与环境图片一致性：读取 `environment/delivery-manifest.json`（`version == 1`、`images` 结构有效），其 `commit.head` 与 `manifest["commit"]["head"]` 一致；四张图 `frontend/art/{anime,cards,film,keyart}.png` 的大小与 SHA-256 和环境清单 `images` 记录一致。
+- [ ] 错误信息包含具体相对路径（如 `delivery/...`、`library/项目库.zip`、`code/repo.bundle`、`environment/delivery-manifest.json`）与失败原因（缺文件、大小或 SHA-256 不一致、bundle 损坏或提交不符、ZIP 恢复失败、环境清单不符）。
+- [ ] 全程只读：不调用 `write_index`、`promote_success` 或 `_storage_lock`，不创建/修改 `.index.lock`，不改写版本目录（除访问元数据外不改动任何文件内容、不新增文件）、`index.json` 或当前/上一成功版本。除 `backend/manai/__main__.py` 入口接入与必要最小复用调整外，不改动 01/02 已获批的格式与晋升规则。
+
+### 3. `restore`（先验后写、只写新空目录）
+
+- [ ] 先完整执行第 2 节 `verify`；源版本校验失败时不创建目标内容、不修改 `--out` 中已有内容。
+- [ ] 目标 `--out` 必须不存在（可含尚不存在的父目录）或是**存在的空目录**；若存在则拒绝符号链接、Windows 联接、非目录和任何非空目录（含隐藏文件）。不得删除、覆盖或清空非空目标中的已有文件。
+- [ ] 恢复流程在目标所在文件系统的同级临时 staging 目录准备并复核，再落入 `--out`（若 `--out` 事先不存在则重命名落位；若为空目录已存在则把已复核内容移入）。任一步失败时清理 staging，已存在的 `--out` 保持原样（仍为空），绝不留下半成品。
+- [ ] 落位后的 `<out>` 保留版本原有载荷相对路径：`library/项目库.zip`、`delivery/...`、`code/repo.bundle`、`environment/delivery-manifest.json`、`frontend/art/{anime,cards,film,keyart}.png`；另外将 `code/repo.bundle` 克隆到 `<out>/repo`。**不要**对 `<out>` 调用 `validate_manifest`（`repo/` 不在源清单中），改为逐条核对 `manifest["files"]` 对应 `<out>/<path>` 的大小与 SHA-256 一致，且 `<out>/repo` 的 `HEAD` 与 `manifest["commit"]["head"]` 完整提交号一致。
+- [ ] 恢复出的项目库 ZIP 仅供操作者后续在工作台手动「恢复备份」，本命令不导入浏览器/服务端项目库、不启动浏览器自动化。
+- [ ] 回滚到上一成功版本**不新增** `rollback` 子命令：直接 `restore <storage>/versions/<previous> --out <新目录>` 走同一入口。`restore` 全程不修改源版本、不调用 `write_index`、不创建或修改 `.index.lock`，存储的 `index.json` 及 `current`/`previous` 指针完全不变，也不删除任何旧版本。
+
+### 4. `list`（只读索引视图）
+
+- [ ] 只读取 `backup_format.read_index(storage)`（内部用 `_read_json` 纯读，不触碰锁文件），不扫描 `versions/` 猜测成功版本。
+- [ ] 输出包含：当前成功版本（`current`，为 `null` 时如实显示）、上一成功版本（`previous`，首次成功为 `null` 时如实显示）和全部成功版本列表（`versions` 按晋升顺序，逐项标注是否为 `current` / `previous` 并附对应 `versions/<version>` 路径）。
+- [ ] 未登记进 `index.json` 的 `.stage-*` 暂存目录、失败残留目录或手工放入 `versions/` 但未登记的目录一律不显示为成功版本。
+- [ ] `index.json` 缺失、JSON 损坏或 `validate_index` 结构校验失败时明确报错并返回非零，不猜测、不修复、不新建索引，且不创建 `.index.lock`。
+
+### 5. 最小修改文件范围
+
+- 允许修改：`backend/manai/__main__.py`（仅 03 子命令与分派）、`backend/manai/backup.py`（实现 `verify`/`restore`/`list` 及必要的纯辅助函数，不改变已获批 `create` 语义）、新增 `frontend/tests/test_p24_backup_restore.py`、本工单（仅在 `## Comments` 下追加报告）。
+- 除上述文件外不修改其他文件，不新增模块、不新增依赖、不改 `package.json`/文档/CI。
+
+### 6. 测试与必跑检查
+
+- [ ] 新增 `frontend/tests/test_p24_backup_restore.py`，风格与 `test_p24_backup_create.py` 一致，全部使用 `tempfile` 小样本（小 ZIP、极小交付目录含独立 `entry` 与 `launcher`、小 Git 仓库 bundle、环境清单与四张小图），并在临时 Git 仓库内构造干净已提交的 HEAD（不依赖真实仓库工作树或 E 盘）。可用 `backup.create(..., root=<临时仓库>)` 造真实成功版本。
+- [ ] 测试至少覆盖：合法 `verify`/`restore`/`list` 通过 CLI 子进程与函数入口；删除载荷文件（报相对路径）、篡改 1 字节（报大小或摘要）、篡改载荷并同步改 `backup-manifest.json` 摘要后的 bundle 损坏或提交不匹配（`git bundle verify` 失败或克隆 HEAD 不符，验证 `verify` 不只看清单摘要）、篡改环境清单提交或四图内容、ZIP 内容损坏、非空 `--out`（含隐藏文件，确认原文件内容不变）、不存在的 `--out` 与已存在的空 `--out` 均成功、源版本与 `index.json` 恢复前后字节不变。
+- [ ] 索引与列表测试：连续两次成功创建后 `list` 正确标出 `current`/`previous`/`versions`；手工放入 `.stage-x` 或未登记目录不出现在成功版本列表；`index.json` 缺失与损坏时 `list` 非零失败且不生成 `.index.lock`；对 `previous` 版本执行 `restore` 后 `current`/`previous`/`versions` 及源版本字节均不变；未预先存在 `.index.lock` 的存储在 `verify`/`restore`/`list` 后仍不生成 `.index.lock`。
+- [ ] 必跑检查（在 worktree 的 `frontend/` 下执行并记录精确结果）：
+  - `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`（全部通过、0 失败；记录运行数与耗时）
+  - `npm run test:p23`
+  - `npm run check`
+  - `npm run check:docs`
+  - 并在 `backend/` 下对临时 fixture 实测三条 `python -B -m manai backup verify/restore/list` 命令返回 0，以及篡改/非空目标用例返回非零。
+  - `test:p22`、`build` 与 `npm run test:p24` 脚本归工单 04，本卡不要求运行；若本机 worktree 的 pre-commit 钩子（`npm --prefix frontend run check` 与 `check:docs`）因缺少 `frontend/node_modules` 失败，可将 `master` 工作树已有的 `frontend/node_modules` 目录联接（junction）挂到本 worktree（`node_modules/` 已被 gitignore，不入库、不提交）；不得使用 `--no-verify` 跳过钩子。
+- [ ] 提交前自验工单格式：Codex 只能在 `## Comments` 下追加 `## Implementation Report`（后续轮次也只能追加新的 `## Implementation Report` 二级标题，不得新增其他二级标题、不得改写已有正文，且不得出现 `Verdict:` 行）。报告必须包含分支、提交、变更文件、执行命令与精确结果（含「检查记录」或「测试结果」字样）、偏差/风险/边界说明。提交后工作树必须干净。
+
+## Comments
