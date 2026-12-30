@@ -55,3 +55,8 @@ Blocking findings:
 - 检查结果：新增断言先失败，修后 `python -B -X utf8 -m unittest discover -s tests -p test_p24_docs.py -v` 2 项通过。将手册中的 `--help` 仅在内存中改为 `--hepl`，检查器报第 10 行、退出 1；正常 `npm run check:docs` 通过（7 份文档、19 个脚本）。
 - `npm run test:p24` Windows 80 项（76 通过、4 项平台跳过，180.547s）；WSL 同首轮命令 80 项（79 通过、1 项平台跳过，13.110s）。`npm run test:p23` 15 项通过，提交钩子与 `git diff --cached --check` 通过。
 - 风险与偏差：无新增风险或待决项。业务与构建未变，P2.2 和构建采用首轮本地结果，合入后由 CI 全量复验。
+
+## Review — Claude Code (round 2)
+
+Reviewed commit: 1fd00c49f7d17ae9be3e9dde379712fcbd1ae97c
+Verdict: APPROVED
