@@ -216,3 +216,15 @@ Blocking findings:
 ### 偏差、风险与边界
 
 - 无范围偏差或待决问题。目录锚点的 Windows 路径已在本机测试；POSIX 分支使用目录文件描述符定位，未在当前 Windows 环境实际运行。现有进程被强制终止时的清理边界不变，仅验证临时样本，未触碰真实备份、项目库、模型或 GPU，未合并。
+
+## Review — Claude Code (round 5)
+
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+1. **Standards — POSIX destination anchoring does not protect publication or rollback.** `backend/manai/backup.py:459-461, 495-496, 551-554`. On POSIX, `_DirectoryAnchor` retains only an fd to the original inode, but publication moves children with `(stage / name).rename(out / name)` and rollback cleans `anchor.location()`. If another process renames `out` after the check and creates a new `out`, later moves land in the new directory while rollback cleans the displaced original, leaving a partial copy in the substituted destination. The regression test only checks that `displaced` is empty, not that the substituted `out` is clean. Perform publication and rollback through the anchored directory (for example, directory-fd-relative renames), and add a POSIX regression that asserts the substituted destination contains no restored entries.
+
+2. **Spec §3 — Restore drops empty directories from the version payload.** `backend/manai/backup.py:534-538`. `create()` copies the delivery tree with `shutil.copytree`, which preserves empty directories, while the manifest records only files. `restore()` recreates only `manifest["files"]`, so an empty directory under `delivery/` disappears. `_check_restored` and the tree comparison use the same file-only staging tree, so nothing detects the loss. Preserve the version directory layout during restore, or explicitly reject empty directories at creation time if the format contract intends to exclude them, and add regression coverage.
+
+3. **Standards — Backup-version ancestry detection is bypassed when `verification.json` is absent.** `backend/manai/backup.py:499-515` (`:513`). `_backup_version_ancestor` recognizes a directory as a backup version only when `verification.json` is present. A version directory with a valid manifest whose verification record is missing, or an in-flight create `.stage-*` directory after manifest creation, is not recognized. `restore` can then publish a subtree into that version or staging directory, mutating an immutable version directory and potentially breaking an in-progress create. Identify version ancestry from the validated manifest and version identity rather than verification-file presence, while continuing to reject the source version and unrelated manifest filenames.
