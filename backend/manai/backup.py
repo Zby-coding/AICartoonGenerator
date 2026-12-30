@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 from tempfile import TemporaryDirectory, mkdtemp
 from threading import Lock
@@ -353,6 +354,33 @@ def _empty_target(out):
     return exists
 
 
+def _restore_tree(path):
+    info = path.lstat()
+    children = None
+    if stat.S_ISDIR(info.st_mode) and not fmt._is_reparse(path):
+        children = {child.name: _restore_tree(child) for child in path.iterdir()}
+    return info.st_dev, info.st_ino, children
+
+
+def _unpublish(path, stage, tree):
+    # Move only staged files back; concurrent additions must stay in place.
+    device, inode, children = tree
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if (info.st_dev, info.st_ino) != (device, inode):
+        return
+    if children is None:
+        path.rename(stage)
+        return
+    stage.mkdir()
+    for name, child in children.items():
+        _unpublish(path / name, stage / name, child)
+    if not any(path.iterdir()):
+        path.rmdir()
+
+
 def restore(root: Path, out: Path) -> Path:
     manifest = verify(root)
     existed = _empty_target(out)
@@ -374,17 +402,22 @@ def restore(root: Path, out: Path) -> Path:
         _clone(stage / fmt.CODE_FILE, stage / "repo")
         _git(stage / "repo", "remote", "set-url", "origin", str(out / fmt.CODE_FILE))
         _check_restored(stage, manifest)
+        device, inode, children = _restore_tree(stage)
         if _empty_target(out) != existed:
             raise BackupError(f"恢复目标已改变 {out}")
         with ExitStack() as rollback:
             if existed:
-                for child in list(stage.iterdir()):
-                    target = child.rename(out / child.name)
-                    rollback.callback(target.rename, child)
+                info = out.lstat()
+                device, inode = info.st_dev, info.st_ino
+                for name, child in children.items():
+                    target = (stage / name).rename(out / name)
+                    rollback.callback(_unpublish, target, stage / name, child)
             else:
                 stage.rename(out)
-                rollback.callback(out.rename, stage)
+                rollback.callback(_unpublish, out, stage, (device, inode, children))
             _check_restored(out, manifest)
+            if _restore_tree(out) != (device, inode, children):
+                raise BackupError(f"恢复目标已改变 {out}")
             rollback.pop_all()
     return out
 

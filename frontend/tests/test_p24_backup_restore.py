@@ -140,6 +140,30 @@ class BackupRestoreTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, fmt.CODE_FILE):
             backup.verify(root)
 
+    def test_concurrent_destination_entries_survive_rollback(self):
+        root = self.create()
+        rename = Path.rename
+        for existed in (True, False):
+            out = self.out / str(existed)
+            if existed:
+                out.mkdir(parents=True)
+            keep = out / ".keep"
+            nested = out / "library" / "unrelated"
+
+            def add_files(src, dst):
+                result = rename(src, dst)
+                if dst in (out, nested.parent):
+                    keep.write_bytes(b"keep")
+                    nested.write_bytes(b"other")
+                return result
+
+            with self.subTest(existed=existed), patch.object(Path, "rename", add_files):
+                with self.assertRaisesRegex(backup.BackupError, "恢复目标"):
+                    backup.restore(root, out)
+                self.assertEqual(set(out.rglob("*")), {keep, nested.parent, nested})
+                self.assertEqual(keep.read_bytes(), b"keep")
+                self.assertEqual(nested.read_bytes(), b"other")
+
     def test_failed_move_rolls_back_empty_directory(self):
         root = self.create()
         self.out.mkdir()
