@@ -242,6 +242,29 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(jobs.get(key)["status"], "success")
         self.assertEqual(renderer.calls, 2)
 
+    def test_failed_voice_submission_requeues_for_preview_retry(self):
+        jobs = ImageQueue(self.root)
+        request = {"text": "你好", "voice": {"mode": "preset", "speaker": "Serena"}}
+        first = jobs.submit(request, voice=True)
+        jobs.update(first["id"], status="failed", error="临时失败")
+        retried = jobs.submit(request, voice=True)
+        self.assertEqual(retried["status"], "queued")
+        self.assertNotIn("error", retried)
+
+    def test_voice_wait_cancels_the_job_it_started(self):
+        jobs = ImageQueue(self.root)
+        checks = 0
+
+        def cancelled():
+            nonlocal checks
+            checks += 1
+            return checks > 1
+
+        with self.assertRaises(ConnectionAbortedError):
+            jobs.voice("你好", {"mode": "preset", "speaker": "Serena"},
+                       cancelled=cancelled)
+        self.assertEqual(next(iter(jobs.jobs.values()))["status"], "cancelled")
+
 
 class VoiceHttpTests(unittest.TestCase):
     def setUp(self):
@@ -333,7 +356,7 @@ class VoiceExportTests(unittest.TestCase):
             self.jobs,
             {"ratio": 2, "shots": shots},
             self.root / "out",
-            voice=lambda text, voice: audio,
+            voice=lambda text, voice, cancelled=None: audio,
         )
         decoded = convert("-i", str(movie), "-vn", "-f", "s16le", "-ac", "1", "-ar", "16000", "-")
         self.assertGreater(len(decoded), 16000 * 5)
@@ -348,8 +371,28 @@ class VoiceExportTests(unittest.TestCase):
                 {"ratio": 2, "shots": [{"board": self.board, "caption": "长台词", "seconds": 2,
                                         "voice": {"mode": "preset", "speaker": "Serena"}}]},
                 self.root / "out",
-                voice=lambda text, voice: audio,
+                voice=lambda text, voice, cancelled=None: audio,
             )
+
+    def test_cancelled_export_does_not_start_voice_generation(self):
+        called = False
+
+        def voice(text, choice, cancelled=None):
+            nonlocal called
+            called = True
+            return self.audio(1)
+
+        (self.root / "out").mkdir()
+        with self.assertRaises(ConnectionAbortedError):
+            export_cut(
+                self.jobs,
+                {"ratio": 2, "shots": [{"board": self.board, "caption": "台词", "seconds": 2,
+                                        "voice": {"mode": "preset", "speaker": "Serena"}}]},
+                self.root / "out",
+                connected=lambda: False,
+                voice=voice,
+            )
+        self.assertFalse(called)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 """Render the adopted cut. Clients identify saved jobs, never files or FFmpeg options."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 from pathlib import Path
+import threading
 
 from .local_images import KEY, Conflict
 from .local_voice import audio_duration
@@ -121,20 +122,46 @@ def export_cut(jobs, payload, directory, connected=lambda: True, voice=None):
     audio_by_index = {}
     voiced = [(i, shot) for i, shot in enumerate(shots)
               if shot.get("voice") and shot["caption"].strip()]
+    stop = threading.Event()
+
+    def cancelled():
+        if stop.is_set():
+            return True
+        if connected():
+            return False
+        stop.set()
+        return True
+
     for clone in (False, True):
         group = [(i, shot) for i, shot in voiced
                  if (isinstance(shot["voice"], dict)
                      and shot["voice"].get("mode") == "clone") == clone]
         if not group:
             continue
+        if cancelled():
+            raise ConnectionAbortedError
         if len(group) == 1:
             index, shot = group[0]
-            audio_by_index[index] = voice(shot["caption"], shot["voice"])
+            audio_by_index[index] = voice(
+                shot["caption"], shot["voice"], cancelled=cancelled)
             continue
+
+        def speak(item):
+            if cancelled():
+                raise ConnectionAbortedError
+            return item[0], voice(item[1]["caption"], item[1]["voice"], cancelled=cancelled)
+
         with ThreadPoolExecutor(max_workers=min(4, len(group))) as pool:
-            paths = list(pool.map(
-                lambda item: voice(item[1]["caption"], item[1]["voice"]), group))
-        audio_by_index.update((item[0], path) for item, path in zip(group, paths))
+            futures = [pool.submit(speak, item) for item in group]
+            try:
+                for future in as_completed(futures):
+                    index, path = future.result()
+                    audio_by_index[index] = path
+            except BaseException:
+                stop.set()
+                for future in futures:
+                    future.cancel()
+                raise
     manifest = directory/"cut.txt"
     with manifest.open("w",encoding="ascii") as file:
         for i,(shot,source) in enumerate(zip(shots,sources)):

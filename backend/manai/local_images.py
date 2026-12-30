@@ -140,6 +140,22 @@ class ImageQueue:
             job = self.jobs[key]
             return {k: v for k, v in job.items() if k != "request"}
 
+    def _retry_voice(self, key):
+        with self.lock:
+            job = self.jobs[key]
+            if job["status"] not in ("failed", "cancelled"):
+                return
+            if self.pending.qsize() >= 128:
+                raise Conflict("本机队列已满，请稍后重试")
+            self.result(key).unlink(missing_ok=True)
+            job = {name: value for name, value in job.items()
+                   if name not in ("error", "errorKind", "sha256", "seconds", "pid", "performance")}
+            job.update(status="queued", step=0, phase="等待显卡", seed=randbits(48),
+                       created=time.time())
+            save(self.root / key / "job.json", job)
+            self.jobs[key] = job
+            self.pending.put(key)
+
     def submit(self, request, *, video=False, voice=False):
         if video:
             validate_video(request)
@@ -155,6 +171,8 @@ class ImageQueue:
             if key in self.jobs:
                 if self.jobs[key]["request"] != request:
                     raise Conflict("任务编号已使用")
+                if voice and self.jobs[key]["status"] in ("failed", "cancelled"):
+                    self._retry_voice(key)
                 return self.get(key)
             if video:
                 board = self.jobs.get(request["board"])
@@ -189,31 +207,24 @@ class ImageQueue:
             self.pending.put(key)
             return self.get(key)
 
-    def voice(self, text, choice):
+    def voice(self, text, choice, cancelled=lambda: False):
         request = normalize_request({"text": text, "voice": choice}, self.root)
         key = request["id"]
         with self.lock:
             existing = self.jobs.get(key)
+            owned = existing is None or existing["status"] in ("failed", "cancelled")
             if existing and existing["status"] == "success":
                 if self.result(key).is_file():
                     return self.result(key)
                 self.update(key, status="failed", error="找不到生成的素材，请重试")
+                owned = True
         self.submit(request, voice=True)
-        with self.lock:
-            job = self.jobs[key]
-            if job["status"] in ("failed", "cancelled"):
-                if self.pending.qsize() >= 128:
-                    raise Conflict("本机队列已满，请稍后重试")
-                self.result(key).unlink(missing_ok=True)
-                job = {name: value for name, value in job.items()
-                       if name not in ("error", "errorKind", "sha256", "seconds", "pid", "performance")}
-                job.update(status="queued", step=0, phase="等待显卡", seed=randbits(48),
-                           created=time.time())
-                save(self.root / key / "job.json", job)
-                self.jobs[key] = job
-                self.pending.put(key)
         deadline = time.monotonic() + float(os.getenv("MANAI_TTS_TIMEOUT", "900"))
         while time.monotonic() < deadline:
+            if cancelled():
+                if owned:
+                    self.cancel(key)
+                raise ConnectionAbortedError
             with self.lock:
                 job = self.jobs[key]
                 status = job["status"]
