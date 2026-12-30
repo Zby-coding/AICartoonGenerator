@@ -105,3 +105,22 @@ Blocking findings:
 1. **Standards — destination isolation.** `backend/manai/backup.py:377-388` checks destination emptiness once before moving staged children individually. If another process adds an unrelated file during publication, `_check_restored` ignores it and restoration can report success into a mixed directory. This violates ADR-0002 decision 6 and ticket §3. Detect unexpected destination entries before accepting publication, preserve unrelated files during rollback, and add a regression test.
 
 2. **Spec — mandatory test gate unmet.** `asset/docs/04-规格与任务/P2.4任务卡/03-restore-list-rollback.md:62,83` requires the full P2.4 suite to pass. The recorded run exited 1 with 48 passes and 3 errors across 51 tests. The `icacls` failure appears environmental, but supplementary PowerShell checks do not satisfy the required command. Rerun the unchanged suite in a working Windows ACL environment and append exact passing results.
+
+## Implementation Report
+
+- 分支 `codex/p24/03-restore-list-rollback`，复审起点 `ebe3328ff85345488860a251e67bd80d86571ce7`，修复提交 `b208523083f8abf0555011d07bee9cc8cb3ca545`。本报告单独提交。
+- 变更文件为 `backend/manai/backup.py`、`frontend/tests/test_p24_backup_restore.py` 和 `asset/docs/04-规格与任务/P2.4任务卡/03-restore-list-rollback.md`（仅追加报告）。
+- 在暂存复核后记录目录树及文件标识，落位并复核载荷与 HEAD 后再比对。目标混入其他条目时拒绝成功，回退只移回标识匹配的文件并清理空目录。回归用例覆盖已有空目录与原先不存在的目标，分别在落位时插入根目录隐藏文件和 library 下的文件，并核对回退后的路径与字节。
+
+### 检查记录
+
+- Windows 环境中 System32 路径下的 icacls 静默退出 -1。将原装 python.exe、python310.dll 和 System32 的 icacls.exe 逐字节复制到同一临时目录，仅在检查进程设置 PYTHONHOME 为原 Python 3.10 安装目录、将临时目录置于 PATH 首位。icacls.exe 与系统文件 SHA-256 均为 `CB9E55D4C02F4E55100724D2DA9A1267F49E196BD39FCDF36CEC6EA6314FAD2A`。在临时目录实测授权与读回均退出 0，读回 Everyone:(OI)(CI)(R)。未修改系统文件、原有 ACL 测试或发现命令，临时环境已清理。
+- 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py" -k concurrent`，修复前 1 项耗时 4.121s，两种目标均未抛出预期异常，2 failures。
+- 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`，退出 0，52 项耗时 90.739s，OK，0 failures、0 errors、0 skipped。包含原 51 项（含 3 项 Windows ACL 测试）和新增回归。
+- 在 `frontend/` 执行 `npm run test:p23`，退出 0，15 项耗时 7.042s，OK。`npm run check` 退出 0，TypeScript 无诊断。`npm run check:docs` 退出 0，6 份文档、18 个脚本通过。
+- 在 `backend/` 对临时样本执行 `python -B -m manai backup verify <版本目录>`、`python -B -m manai backup restore <版本目录> --out <新目录>`、`python -B -m manai backup list --storage <存储目录>` 均退出 0，current 为 `20261230T041355Z-1bf6cc160f794f62a48aee7b1a3ba90c`，previous 为 null，未生成 .index.lock。重复恢复到非空目录退出 1，篡改一字节后 verify 退出 1 并报告 `frontend/art/anime.png 摘要不一致`，两次失败均无标准输出。
+- 仓库根目录 `git diff --cached --check` 退出 0，修复提交的 pre-commit 类型和文档检查通过。
+
+### 偏差、风险与边界
+
+- 无范围偏差或待决问题。目录比对会遍历克隆仓库，不会锁定外部写入者。最后检查之后的写入和进程被强制终止不在异常回退保障内。仅用临时样本，未触碰真实备份、项目库、GPU 或模型，未合并。
