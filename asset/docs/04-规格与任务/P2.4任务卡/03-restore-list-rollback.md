@@ -95,3 +95,13 @@
 
 - P2.4 原命令未达到全绿要求。补充 ACL 检查独立通过，仍需在 icacls 正常的 Windows 环境复跑原套件。系统工具退出原因未确定，无产品决策问题。
 - 仅验证临时样本和可捕获异常下的回退。已有空目录逐项落位期间若进程被强制终止，无法执行异常清理。未触碰真实备份、项目库、模型或 GPU。按卡片范围未运行 test:p22、build、test:p24 或真实九项目验收。未合并。
+
+## Review — Claude Code (round 1)
+
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+1. **Standards — destination isolation.** `backend/manai/backup.py:377-388` checks destination emptiness once before moving staged children individually. If another process adds an unrelated file during publication, `_check_restored` ignores it and restoration can report success into a mixed directory. This violates ADR-0002 decision 6 and ticket §3. Detect unexpected destination entries before accepting publication, preserve unrelated files during rollback, and add a regression test.
+
+2. **Spec — mandatory test gate unmet.** `asset/docs/04-规格与任务/P2.4任务卡/03-restore-list-rollback.md:62,83` requires the full P2.4 suite to pass. The recorded run exited 1 with 48 passes and 3 errors across 51 tests. The `icacls` failure appears environmental, but supplementary PowerShell checks do not satisfy the required command. Rerun the unchanged suite in a working Windows ACL environment and append exact passing results.
