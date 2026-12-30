@@ -296,6 +296,7 @@ def _check_environment(root, head):
 
 def _recovery_git(root, *args):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(root)))
     return _git(root, *args, env=env)
 
 
@@ -314,6 +315,24 @@ def _clone(bundle, repo):
         _recovery_git(repo.parent, "clone", "--quiet", str(bundle), str(repo))
     except BackupError as error:
         raise BackupError(f"{fmt.CODE_FILE} 克隆失败: {error}") from error
+
+
+def _verification_temp(root):
+    # gettempdir() probes candidates with a file before returning a path.
+    source = root.resolve()
+    storage = source.parent.parent if source.parent.name.lower() == "versions" else source
+    default = Path.home() / "AppData/Local/Temp" if os.name == "nt" else Path("/tmp")
+    for candidate in (os.getenv("TMPDIR"), os.getenv("TEMP"), os.getenv("TMP"), default):
+        if not candidate:
+            continue
+        directory = Path(candidate).resolve()
+        if directory.is_relative_to(storage):
+            continue
+        try:
+            return TemporaryDirectory(dir=directory)
+        except OSError:
+            continue
+    raise BackupError("备份存储外没有可用的系统临时目录")
 
 
 def verify(root: Path) -> dict:
@@ -335,7 +354,7 @@ def verify(root: Path) -> dict:
     except BackupError as error:
         raise BackupError(f"{fmt.DELIVERY_MANIFEST}: {error}") from error
     _check_environment(root, head)
-    with TemporaryDirectory() as temp:
+    with _verification_temp(root) as temp:
         work = Path(temp)
         jobs = SimpleNamespace(root=work / "jobs", jobs={}, lock=Lock())
         jobs.root.mkdir()
@@ -408,20 +427,20 @@ def restore(root: Path, out: Path) -> Path:
         if fmt._present(directory / fmt.MANIFEST_NAME):
             raise BackupError(f"恢复目标不能位于备份版本目录内 {directory}")
     out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=out.parent) as temp:
-        stage = Path(temp) / "restore"
-        for record in manifest["files"]:
-            name = record["path"]
-            dest = stage / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(root / name, dest)
-        _clone(stage / fmt.CODE_FILE, stage / "repo")
-        _recovery_git(stage / "repo", "remote", "set-url", "origin", str(out / fmt.CODE_FILE))
-        _check_restored(stage, manifest)
-        device, inode, children = _restore_tree(stage)
-        if _empty_target(out) != existed:
-            raise BackupError(f"恢复目标已改变 {out}")
-        with ExitStack() as rollback:
+    with ExitStack() as rollback:
+        with TemporaryDirectory(dir=out.parent) as temp:
+            stage = Path(temp) / "restore"
+            for record in manifest["files"]:
+                name = record["path"]
+                dest = stage / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(root / name, dest)
+            _clone(stage / fmt.CODE_FILE, stage / "repo")
+            _recovery_git(stage / "repo", "remote", "set-url", "origin", str(out / fmt.CODE_FILE))
+            _check_restored(stage, manifest)
+            device, inode, children = _restore_tree(stage)
+            if _empty_target(out) != existed:
+                raise BackupError(f"恢复目标已改变 {out}")
             if existed:
                 info = out.lstat()
                 device, inode = info.st_dev, info.st_ino
@@ -434,7 +453,7 @@ def restore(root: Path, out: Path) -> Path:
             _check_restored(out, manifest)
             if _restore_tree(out) != (device, inode, children):
                 raise BackupError(f"恢复目标已改变 {out}")
-            rollback.pop_all()
+        rollback.pop_all()
     return out
 
 

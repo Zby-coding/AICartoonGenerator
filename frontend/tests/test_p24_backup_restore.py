@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -111,6 +112,18 @@ class BackupRestoreTest(unittest.TestCase):
             backup.restore(root, empty / "missing")
         self.assertEqual(list(empty.iterdir()), [])
 
+    def test_redirected_temp_never_writes_to_storage(self):
+        root = self.create()
+        for directory in (root / "library", self.store):
+            env = dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(directory))
+            with self.subTest(directory=directory), patch.dict(os.environ, env), \
+                    patch.object(tempfile, "tempdir", None), patch("os.open", wraps=os.open) as opened, \
+                    patch("os.mkdir", wraps=os.mkdir) as created:
+                backup.verify(root)
+                writes = [args[0] for args, _ in opened.call_args_list if args[1] & os.O_CREAT]
+                writes.extend(args[0] for args, _ in created.call_args_list)
+                self.assertFalse([p for p in writes if Path(p).resolve().is_relative_to(self.store)])
+
     def test_recovery_ignores_external_git_directory(self):
         root = self.create()
         external = self.repo / ".git"
@@ -192,6 +205,21 @@ class BackupRestoreTest(unittest.TestCase):
                 self.assertEqual(set(out.rglob("*")), {keep, nested.parent, nested})
                 self.assertEqual(keep.read_bytes(), b"keep")
                 self.assertEqual(nested.read_bytes(), b"other")
+
+    def test_staging_cleanup_failure_rolls_back_publication(self):
+        root = self.create()
+        self.out.mkdir()
+        cleanup = tempfile.TemporaryDirectory.cleanup
+
+        def fail_cleanup(temp):
+            cleanup(temp)
+            if Path(temp.name).parent == self.out.parent:
+                raise OSError("staging cleanup failed")
+
+        with patch.object(tempfile.TemporaryDirectory, "cleanup", fail_cleanup):
+            with self.assertRaisesRegex(OSError, "staging cleanup failed"):
+                backup.restore(root, self.out)
+        self.assertEqual(list(self.out.iterdir()), [])
 
     def test_failed_move_rolls_back_empty_directory(self):
         root = self.create()
