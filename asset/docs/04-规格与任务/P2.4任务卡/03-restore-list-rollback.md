@@ -298,3 +298,21 @@ Blocking findings:
 ### 偏差、风险与边界
 
 - 默认 Ubuntu 缺少虚拟磁盘，改用 PCMClawUbuntu。仅实测 Windows 和 WSL Linux，未实测 macOS。POSIX 缺少无覆盖重命名接口时拒绝发布。并发写入可发生在最后检查之后，进程强制终止或操作系统拒绝清理时无法保证回退。仅用临时样本，未修改 create、索引规则或基线分支，未合并。
+
+## Review — Claude Code (round 7)
+
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+1. **Standards — 暂存路径仍未锚定，第六轮第 8 项未完整修复。** `backend/manai/backup.py:667-676`。POSIX 下 `TemporaryDirectory` 通过 `/proc/self/fd/<fd>` 创建，但第 674 行用 `Path(temp).name` 重新拼出 `out.parent/<name>`，暂存的 `mkdir`、布局复制和 `clone` 都走未锚定的绝对路径；Windows 下从未锚定暂存父目录。若 `out.parent` 在暂存期间被改名或替换，暂存会失败或写入替换路径，而锚定清理只删除原父目录下的临时目录，留下暂存备份或错误目标。应让 `workspace/stage` 始终相对已锚定的父目录/句柄构造，并补充暂存阶段重命名父目录的回归测试（目标存在与不存在两种）。
+
+2. **Standards — Windows 文件夹挂载卷路径被错误转换为相对路径。** `backend/manai/backup.py:470-476`。`GetFinalPathNameByHandleW` 对无盘符的卷返回 `\\?\Volume{GUID}\...`，`location()` 无条件去掉 `\\?\` 后得到相对路径 `Volume{GUID}\...`。恢复到该卷挂载点下的空目录时，`_publish_entry`/`_unpublish_anchored` 会按相对当前目录的路径发布或回退。应仅对盘符路径和 UNC 路径剥离前缀，保留卷 GUID 路径，并补充对应测试。
+
+3. **Spec §3 — 同一文件系统的 Linux bind mount 目标仍无法恢复。** `backend/manai/backup.py:665`。`os.path.ismount` 在 Linux 上无法识别同设备 bind mount，且 `st_dev` 与父目录相同，`mounted` 被判为假，暂存目录建在挂载点外；随后 `renameat2` 跨挂载点返回 `EXDEV`。第六轮第 10 项只覆盖了跨设备挂载点。应识别同设备 bind mount（如读取 mountinfo）或对已存在的挂载目标始终在目标文件系统内暂存，并补充回归测试。
+
+4. **Spec §3 — 清单损坏的旧版本仍不受祖先保护。** `backend/manai/backup.py:632-646`。祖先识别依赖 `backup-manifest.json` 可解析且字段有效。若索引引用的旧版本清单缺失、截断或字段损坏，该目录被当作普通目录跳过，`restore <current> --out <storage>/versions/<old>/nested` 会成功并修改旧版本目录。应基于存储布局/索引识别 `storage/versions/` 下的版本目录并拒绝在其中发布，不能依赖清单完整有效。
+
+5. **Spec §2 — 临时目录选址按父目录名推断存储根，误拒合法版本。** `backend/manai/backup.py:322-339`。`parent.name == "versions"` 即把上一级目录当作存储根。校验复制到 `/tmp/versions/v1` 的合法版本时，`/tmp` 被排除，所有候选临时目录均被拒绝，报“备份存储外没有可用的系统临时目录”。应仅在实际位于已登记存储的 `versions/` 下时排除存储根，不要仅凭目录名推断。
+
+6. **Spec §2 — 环境清单提交号仍使用原始字符串等值比较。** `backend/manai/backup.py:282`。格式校验允许 `manifest["commit"]["head"]` 为 7-64 位短 SHA，而环境清单由 `delivery.build_manifest` 写入完整 40 位 SHA。合法版本中两者指向同一提交时会因字符串不等被 `verify` 拒绝。应像 `_check_head` 一样解析为完整提交号后比较。
