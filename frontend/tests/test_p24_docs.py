@@ -17,6 +17,7 @@ GUIDE = Path("asset/docs/03-开发与运行/P2.4-BACKUP.md")
 class BackupGuideTest(unittest.TestCase):
     def test_guide_workflow(self):
         guide = (ROOT / GUIDE).read_text("utf8").splitlines()
+        self.assertIn("python -m manai backup --help", guide)
         self.assertIn("npm run test:p24", guide)
         result = run_check(ROOT)
         self.assertEqual(result.returncode, 0, result.stderr)
