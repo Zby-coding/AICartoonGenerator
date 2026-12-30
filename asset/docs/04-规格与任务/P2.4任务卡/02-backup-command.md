@@ -194,3 +194,12 @@ Claude 确认独立启动器检查通过，要求在打开 ZIP 前拦截 Windows
 - 同时检查传入和系统解析的文件名。Windows 上尾点、尾空格及默认数据流别名均在 ZIP 检查前被拒绝，两个成功版本指针保持不变。
 - 检查记录：`python -B -X utf8 -m unittest discover -s frontend/tests -p test_p24_backup_create.py -k credential_library` 修复前 3 个子测试失败。修复后 `python -B -X utf8 -m unittest discover -s frontend/tests -p 'test_p24*.py'` 46 项通过，0 跳过，64.096 秒。`git diff --cached --check` 和提交钩子的类型、文档检查通过。
 - 无范围偏差或待决问题。文件名规则不识别伪装内容。未运行工单 05 的九项目演练。
+
+## Review — Claude Code (round 9)
+
+Verdict: APPROVED
+
+Claude Code reviewed `68ae7cb..3980929`. Standards PASS, Spec PASS, zero blockers.
+Independent Windows probes confirmed that the three aliases no longer reach ZIP inspection.
+The implementation report records 46 passing tests. Claude did not rerun the full suite.
+POSIX directory-mode inheritance remains outside the Windows acceptance baseline.
