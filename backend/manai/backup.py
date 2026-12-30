@@ -26,17 +26,23 @@ $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $sid = [Security.Principal.SecurityIdentifier]
 $modify = [Security.AccessControl.FileSystemRights]::Modify
 $create = $env:MANAI_PRIVATE_CREATE -eq '1'
+$fresh = $env:MANAI_PRIVATE_FRESH -eq '1'
 foreach ($raw in ($env:MANAI_PRIVATE_DIRS -split "`n")) {
     if (!$raw) { continue }
     $dir = [IO.DirectoryInfo]::new($raw)
-    if (!$dir.Exists) {
-        if (!$create) { throw 'Missing directory' }
+    if ($fresh -or !$dir.Exists) {
+        if (!$dir.Exists -and !$create) { throw 'Missing directory' }
         $acl = [Security.AccessControl.DirectorySecurity]::new()
         $acl.SetOwner($user)
         $acl.SetAccessRuleProtection($true, $false)
         $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
             $user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
-        $dir.Create($acl)
+        if ($fresh) {
+            if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link' }
+            $dir.SetAccessControl($acl)
+        } else {
+            $dir.Create($acl)
+        }
     }
     $acl = $dir.GetAccessControl()
     if ($acl.GetOwner($sid) -ne $user) { throw 'Unexpected owner' }
@@ -80,14 +86,15 @@ def _check_history(root):
             raise BackupError(f"Git 历史包含禁止入库的模型权重、运行库或浏览器凭据 {path}")
 
 
-def _private_directories(paths, *, create=False):
+def _private_directories(paths, *, create=False, fresh=False):
     paths = [Path(path) for path in paths]
     for path in paths:
         if fmt._is_reparse(path):
             raise BackupError(f"存储目录不能是符号链接或联接 {path}")
     if os.name == "nt":
         env = {**os.environ, "MANAI_PRIVATE_DIRS": "\n".join(str(path) for path in paths),
-               "MANAI_PRIVATE_CREATE": "1" if create else "0"}
+               "MANAI_PRIVATE_CREATE": "1" if create else "0",
+               "MANAI_PRIVATE_FRESH": "1" if fresh else "0"}
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PRIVATE_DIRECTORIES],
             env=env, capture_output=True)
@@ -215,7 +222,7 @@ def create(library: Path, package: Path, storage: Path, *, root=delivery.REPO) -
     target = versions / version
     stage = Path(mkdtemp(dir=storage, prefix=".stage-"))
     try:
-        _private_directories([stage], create=True)
+        _private_directories([stage], fresh=True)
         (stage / fmt.LIBRARY_FILE).parent.mkdir()
         shutil.copyfile(library, stage / fmt.LIBRARY_FILE)
         if delivery.sha256(library) != delivery.sha256(stage / fmt.LIBRARY_FILE):
@@ -248,6 +255,8 @@ def create(library: Path, package: Path, storage: Path, *, root=delivery.REPO) -
                 raise BackupError(f"前端图 SHA-256 不符 {image['path']}")
         fmt.build_manifest(stage, version_id=version, created_at=now.isoformat(), commit=commit)
         fmt.read_manifest(stage)
+        if os.name == "nt":
+            _private_directories(_version_directories(stage)[1:], fresh=True)
         _smoke(stage, head)
         if _clean_head(root) != head:
             raise BackupError("恢复演练期间 HEAD 已改变")

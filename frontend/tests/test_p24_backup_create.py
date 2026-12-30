@@ -276,12 +276,38 @@ class BackupCreateTest(unittest.TestCase):
         (self.repo / "base.txt").write_text("base")
         self.git("add", "base.txt")
         self.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "base")
-        self.git("merge", "--no-ff", "--no-commit", "side")
+        self.git("-c", "user.name=test", "-c", "user.email=test@example.org",
+                 "merge", "--no-ff", "--no-commit", "side")
         (self.repo / "model.safetensors").write_bytes(b"weights")
         self.git("add", "model.safetensors")
         self.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "merge")
         with self.assertRaisesRegex(ValueError, "model.safetensors"):
             self.create()
+
+    @unittest.skipUnless(os.name == "nt", "Windows ACL")
+    def test_new_stage_uses_private_permissions_before_copy(self):
+        def make_stage(**options):
+            stage = tempfile.mkdtemp(**options)
+            subprocess.run(["icacls", stage, "/grant", "*S-1-5-18:(OI)(CI)F"],
+                           check=True, capture_output=True)
+            return stage
+
+        copyfile = shutil.copyfile
+
+        def checked_copy(source, destination, **options):
+            if source == self.library:
+                grants = subprocess.check_output([
+                    "powershell.exe", "-NoProfile", "-Command",
+                    "(Get-Acl .).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])"
+                    ".IdentityReference.Value"], cwd=destination.parent.parent, text=True)
+                self.assertTrue(grants.strip())
+                self.assertNotIn("S-1-5-18", grants.splitlines())
+            return copyfile(source, destination, **options)
+
+        with patch.object(backup, "mkdtemp", make_stage), patch.object(shutil, "copyfile", checked_copy):
+            first = self.create()
+        self.create()
+        self.assertEqual(fmt.read_index(self.store)["previous"], first.name)
 
     def test_existing_version_permissions_are_revalidated(self):
         first = self.create()
