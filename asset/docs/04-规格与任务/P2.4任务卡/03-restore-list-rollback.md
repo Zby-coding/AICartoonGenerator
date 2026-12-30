@@ -228,3 +228,27 @@ Blocking findings:
 2. **Spec §3 — Restore drops empty directories from the version payload.** `backend/manai/backup.py:534-538`. `create()` copies the delivery tree with `shutil.copytree`, which preserves empty directories, while the manifest records only files. `restore()` recreates only `manifest["files"]`, so an empty directory under `delivery/` disappears. `_check_restored` and the tree comparison use the same file-only staging tree, so nothing detects the loss. Preserve the version directory layout during restore, or explicitly reject empty directories at creation time if the format contract intends to exclude them, and add regression coverage.
 
 3. **Standards — Backup-version ancestry detection is bypassed when `verification.json` is absent.** `backend/manai/backup.py:499-515` (`:513`). `_backup_version_ancestor` recognizes a directory as a backup version only when `verification.json` is present. A version directory with a valid manifest whose verification record is missing, or an in-flight create `.stage-*` directory after manifest creation, is not recognized. `restore` can then publish a subtree into that version or staging directory, mutating an immutable version directory and potentially breaking an in-progress create. Identify version ancestry from the validated manifest and version identity rather than verification-file presence, while continuing to reject the source version and unrelated manifest filenames.
+
+## Implementation Report
+
+- 分支 `codex/p24/03-restore-list-rollback`，复审起点 `ed6407baa18f1c1140c0d834c24c13cefd86978d`，修复提交 `77db1d3e589493cc7899e8c7bc445ff5c0593e95`。本报告单独提交。
+- 变更文件为 `backend/manai/backup.py`、`frontend/tests/test_p24_backup_restore.py` 和 `asset/docs/04-规格与任务/P2.4任务卡/03-restore-list-rollback.md`（仅追加报告）。
+- POSIX 既有空目录的逐项落位改为源、目标目录文件描述符之间的相对重命名；新建目标通过目标父目录文件描述符落位。回退只按记录的文件标识经锚定目录删除本次副本，保留并发新增项，不触碰被替换到目标路径的新目录。Windows 保留既有目录句柄实现。
+- 恢复先按版本目录树建立暂存目录，再复制清单文件并克隆代码包；暂存复核、落位后复核和最终目录树比对都包含空目录，`delivery/` 下的空目录不再丢失。
+- 版本祖先改为对候选目录执行完整的 `fmt.read_manifest()` 校验，不依赖 `verification.json`。因此缺少验证记录的版本目录和已写入清单的 `.stage-*` 目录都会被拒绝，无关或无效的 `backup-manifest.json` 不会被误判，源版本仍由路径关系拒绝。
+
+### 检查记录
+
+- 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py" -k empty_delivery`：修复前退出 1，1 项中两种目标均失败；修复后退出 0，1 项通过，耗时 5.094s。
+- 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py" -k verification_record`：修复前退出 1，1 项中缺少验证记录和 `.stage-*` 两种祖先均失败；修复后退出 0，1 项通过，耗时 4.260s。
+- 在 WSL Ubuntu 的 POSIX 文件系统语义下执行 `python3 -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py" -k posix_destination`：退出 0，1 项通过，耗时 0.479s；两种目标被替换后，新目标均保持为空，原目录也不残留恢复副本。
+- 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py"`：退出 0，16 项运行，15 项通过、1 项 POSIX-only 跳过，0 failures、0 errors，耗时 52.382s。
+- 系统 `icacls.exe /?` 退出 -1。将 `E:\env\python\3.10\python.exe`、`python310.dll` 与 `C:\Windows\System32\icacls.exe` 逐字节复制到同一临时目录，源与副本 SHA-256 分别均为 `53F323D1E593EFC85553553F87A634DD8ED1266593EF7DC1EF6C808809EB8885`、`B7A7F3707BEAB109B66DE3E340E3022DD83C3A18F444FEB9E982C29CF23C29B8`、`CB9E55D4C02F4E55100724D2DA9A1267F49E196BD39FCDF36CEC6EA6314FAD2A`。仅在测试进程设置 `PYTHONHOME` 并将该目录置于 `PATH` 首位，确认 Python 与 `icacls` 均解析到临时副本后，原样执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`：退出 0，62 项运行，61 项通过、1 项 Windows 下跳过（该 POSIX-only 用例已在上项 WSL 检查中通过），0 failures、0 errors，耗时 130.439s。临时目录及三份副本已逐文件清理并核实不存在。
+- 在 `frontend/` 执行 `npm run test:p23`：退出 0，15 项通过，耗时 5.972s。`npm run check` 退出 0，TypeScript 无诊断。`npm run check:docs` 退出 0，6 份文档、18 个脚本通过。
+- 在 `backend/` 使用临时 Git 仓库和小样本执行 `python -B -m manai backup verify <版本目录>`、`restore <版本目录> --out <新目录>`、`list --storage <独立存储目录>`：均退出 0，current 为 `20261230T063935Z-f4d729225e6543678de9810f30cee8b8`，previous 为 null。恢复到含 `keep.txt` 的非空目录退出 1，原文件仍为 `keep`；改写 `frontend/art/anime.png` 一个字节后 verify 退出 1，标准输出为空并点名该相对路径；`.index.lock` 未生成，恢复出的图片存在。
+- 仓库根目录 `git diff --check` 退出 0；修复提交的 pre-commit `check` 与 `check:docs` 均通过。
+
+### 偏差、风险与边界
+
+- 无范围偏差或待决问题。Windows 必跑套件中的 1 项平台跳过由 WSL 实测补齐。额外在 WSL 运行整份 `test_p24_backup_restore.py` 时，16 项中 15 项通过，既有 `test_previous_and_empty_destination` 在第二次 create 时因 POSIX 目录权限规则要求版本内 `frontend/` 为 0700 而报错；该断言来自未修改的 create 权限路径，本轮未扩大范围修改。
+- 目录锚点覆盖目标被并发替换时的落位和异常回退，不覆盖进程被强制终止或最终检查之后的外部写入。仅使用临时样本，未触碰真实备份、项目库、模型或 GPU，未合并。
