@@ -55,3 +55,16 @@ Status: ready-for-agent
 无待决产品问题。若发现无法同时保留双方既有行为的冲突，提交具体证据交 Claude 决策。
 
 ## Comments
+
+## Implementation Report
+
+- Branch: `codex/studio-ui/01-glass-voice`，基线 `3c1dbae641c8cebbfae2ccb312dd66553b426a71`，UI `848f54f2d78731b37fdf3165955f70feb90b686a`。
+- Commit: `b7ef0a6577bac5119df76656fbbf8e716a42229c`，父提交为交接记录 `e95a218` 与原 UI 提交 `848f54f`。
+- Changed files: `.scratch/studio-ui/spec.md`、本工单、`frontend/README.md`、`frontend/src/studio/{App.tsx,Home.tsx,Board.tsx,Studio.tsx,studio.css}`、`frontend/tests/p22_smoke.py`。
+- Minimality: 保留 UI 分支的首页、创作侧栏及分镜布局，在侧栏布局中保留主线的实时配音弹窗和导出参数。复用现有表单样式和浏览器测试数据，区分快捷按钮与下拉框、侧栏与顶栏的无障碍名称。无后端、媒体算法、存储格式或依赖变更。
+- Documentation: `frontend/README.md` 记录本机入口、逐镜覆盖、试听、静音和 MP4 导出，以及自动和实机验收步骤。
+- Commands: `npm --prefix frontend run build`、`npm --prefix frontend run check`、`npm --prefix frontend run check:docs` 通过，检查 7 份文档、19 个脚本。最终 `npm --prefix frontend run test:p22` 通过 68 项单元/集成、11 项媒体检查及浏览器冒烟，包括新增的音色选择与刷新恢复。方形和竖屏样片均 240 帧，字幕边界误差 0 帧，视频推理使用测试素材。
+- Checks: 仓库根目录运行 `python -B -X utf8 -m unittest discover -s verify -p "test_voice.py"` 18 项、同命令改用 `test_studio_assets.py` 1 项、`node --experimental-strip-types --test verify/motion.test.mjs` 7 项通过。在 frontend 运行 `python -B -X utf8 -u tests/video_ui.py` 通过混合素材、版本、导出、取消和恢复。两项 `git merge-base --is-ancestor` 均返回 0，`git diff --check 3c1dbae HEAD`、`git ls-files -u`、`git status --short` 输出均为空。
+- Media: 同一 RTX 4060 Laptop、同一 Qwen3-TTS 0.6B、两张仓库插图，各 4 秒，Serena「天亮了。」与 Vivian「我们出发。」。Chrome 独立项目库、独立服务目录下逐镜点击试听，基线到合入版本用时分别为 66.484 → 23.281 秒（含首次加载）、8.469 → 10.266 秒。静音导出 1.688 → 1.485 秒，试听后复用音频导出 1.469 → 1.375 秒。单次计时受缓存与生成时长影响，不能推断性能变化。使用已有分镜图，无新图像或视频推理。
+- Results: 两种导出的请求体各自与基线相同，H.264 1280×720、24 fps、8 秒，逐帧比对各 192 帧完全一致，核对两镜字幕。静音无音轨，有声 AAC 48 kHz；按 24 kHz 重采样后与各自试听 WAV 互相关，两段相对 0 秒、4 秒的偏移均为 0 ms，相关系数均大于 0.999。Chrome 1440×960 和 375×812 的预览及配音面板均无横向溢出，试听、逐镜保存、重载、关闭配音通过，无页面异常。
+- Risks: 初跑发现同名选择器并已修正。重建时一次双风格测试刷新超时，定向及固定构建完整复跑通过。音色克隆仅验证入口及已有自动测试，未对真人音色进行主观评价。无待决事项，未推送。
