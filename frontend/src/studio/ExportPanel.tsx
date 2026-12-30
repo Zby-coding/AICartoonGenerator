@@ -24,8 +24,10 @@ export function exportJSON(p:Project){
      const cue=cueFor(p,shot)
      const cast=cue.presence==='none'?[]:[{characterId:'lead',presence:cue.presence}]
      const take=adopted(shot)
+     const voice=shot.voice??p.voice
      return {...common,image:imageUrl(job),cue,cast,visual:job?.visual,motion:shot.cut?.motion,
-       video:take?{...take,src:clipUrl(take.id),offset:offset(shot),tail:shot.cut?.tail??'hold'}:undefined}
+       video:take?{...take,src:clipUrl(take.id),offset:offset(shot),tail:shot.cut?.tail??'hold'}:undefined,
+       ...(voice?{voice}:{})}
    })}
  download(new Blob([JSON.stringify(doc,null,2)],{type:'application/json'}),title+'-分镜.json')
 }
@@ -161,6 +163,7 @@ export function MoviePanel({p,complete}:{p:Project;complete:()=>void}){
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const count=p.shots.filter(adopted).length
+  const voiced=p.shots.some(s=>s.caption.trim()&&(s.voice||p.voice))
   useEffect(()=>()=>controller.current?.abort(),[])
   async function render(){
     const task=new AbortController()
@@ -183,7 +186,7 @@ export function MoviePanel({p,complete}:{p:Project;complete:()=>void}){
   }
   return <>
     <p className="copy">{p.title} · {time(duration(p))} · {ratios[p.ratio]}<br/>
-      {count} 镜动态，{p.shots.length-count} 镜静帧。按当前时间线合成，含中文字幕，H.264 · 24 fps · 无声。</p>
+      {count} 镜动态，{p.shots.length-count} 镜静帧。按当前时间线合成，含中文字幕，H.264 · 24 fps · {voiced?'含配音':'无声'}。</p>
     {error&&<p role="alert" className="job-error">{error}</p>}
     {busy?<div className="line"><span>本机正在合成成片…</span>
       <button className="outline" onClick={()=>{controller.current?.abort();setBusy(false)}}>取消导出</button></div>:

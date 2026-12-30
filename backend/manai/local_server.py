@@ -19,11 +19,13 @@ from .sequence import export_cut
 
 from .embedded_probe import BASE, offline
 from .local_images import Conflict, EmbeddedImages, ImageQueue
+from .local_voice import MAX_REFERENCE, VoiceUnavailable, save_reference
 
 DIST = BASE.parent / "frontend" / "dist"
 DEFAULT_HOME = r"D:\ComfyUIV9.5-AiDrawing\ComfyUIV9.5\ComfyUI-V9.5"
 JOB_PATH = re.compile(r"/api/images/([a-f0-9]{32})(/cancel|/image\.png)?")
 VIDEO_PATH = re.compile(r"/api/videos/([a-f0-9]{32})(/cancel|/delete|/prioritize|/clip\.mp4)?")
+VOICE_PATH = re.compile(r"/api/tts/([a-f0-9]{32})(/audio\.wav)?")
 TYPES = {".png":"image/png", ".js":"text/javascript", ".css":"text/css"}
 
 
@@ -93,7 +95,10 @@ class Handler(BaseHTTPRequestHandler):
             with TemporaryDirectory(dir=self.server.jobs.root) as temp:
                 try:
                     result = export_cut(self.server.jobs, payload, Path(temp),
-                                        lambda: not select.select([self.connection], [], [], 0)[0])
+                                        lambda: not select.select([self.connection], [], [], 0)[0],
+                                        voice=self.server.jobs.voice)
+                except VoiceUnavailable:
+                    raise
                 except RuntimeError as exc:
                     print(exc, flush=True)
                     raise ValueError("成片编码失败，请检查 FFmpeg 和素材") from exc
@@ -146,19 +151,37 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.partition("?")[0]
         if post:
             size = int(self.headers.get("Content-Length", "0"))
-            limit = {"/api/library/backup":MAX_JSON, "/api/library/restore":MAX_ARCHIVE}.get(path, 256000)
+            limit = {"/api/library/backup":MAX_JSON, "/api/library/restore":MAX_ARCHIVE,
+                     "/api/export":1_000_000,
+                     "/api/tts/references":MAX_REFERENCE}.get(path, 256000)
             if not 0 < size <= limit:
-                return self.reply({"error":"请求过大或为空，备份上限 1 GiB"}, 413)
+                message = "参考音频不能超过 20 MB" if path == "/api/tts/references" else "请求过大或为空，备份上限 1 GiB"
+                return self.reply({"error":message}, 413)
             if path == "/api/library/restore":
                 if self.headers.get_content_type() != "application/zip":
                     return self.reply({"error":"请选择项目库 ZIP 文件"}, 415)
                 return self.library(size=size)
+            if path == "/api/tts/references":
+                content_type = self.headers.get_content_type()
+                body = self.rfile.read(size)
+                if not (content_type.startswith("audio/") or content_type in ("application/octet-stream", "application/ogg")):
+                    return self.reply({"error":"请选择音频文件"}, 415)
+                return self.reply(save_reference(jobs.root, body, content_type))
             body = self.rfile.read(size)
         match = JOB_PATH.fullmatch(path)
         video = VIDEO_PATH.fullmatch(path)
-        if match or video:
-            task = jobs.get((match or video)[1])
-            if (task["kind"] in ("motion", "video")) != bool(video):
+        voice = VOICE_PATH.fullmatch(path)
+        if voice:
+            task = jobs.get(voice[1])
+            if task["kind"] != "voice":
+                raise KeyError
+        elif match:
+            task = jobs.get(match[1])
+            if task["kind"] not in ("character", "board"):
+                raise KeyError
+        elif video:
+            task = jobs.get(video[1])
+            if task["kind"] not in ("motion", "video"):
                 raise KeyError
         if post:
             if self.headers.get_content_type() != "application/json":
@@ -172,6 +195,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.export(payload)
             if path == "/api/videos/available":
                 return self.reply({"available":jobs.available_videos(payload.get("takes"))})
+            if path == "/api/tts":
+                return self.reply(jobs.submit(payload, voice=True))
             if path == "/api/videos":
                 return self.reply(jobs.submit(payload, video=True))
             if video and video[2] == "/prioritize":
@@ -189,6 +214,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(task)
             if video[2] == "/clip.mp4" and task["kind"] == "video" and task["status"] == "success":
                 return self.clip(jobs.result(video[1]))
+        elif voice:
+            if not voice[2]:
+                return self.reply(task)
+            if voice[2] == "/audio.wav" and task["status"] == "success":
+                audio = jobs.result(voice[1])
+                if not audio.is_file():
+                    raise FileNotFoundError
+                return self.reply(audio.read_bytes(), mime="audio/wav")
         elif match:
             if not match[2]:
                 return self.reply(task)
@@ -211,6 +244,8 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_request()
         except Conflict as exc:
             self.reply({"error":str(exc)}, 409)
+        except VoiceUnavailable as exc:
+            self.reply({"error":str(exc)[:320]}, 503)
         except (ValueError, RecursionError) as exc:
             self.reply({"error":str(exc)[:200]}, 400)
         except (KeyError, FileNotFoundError):

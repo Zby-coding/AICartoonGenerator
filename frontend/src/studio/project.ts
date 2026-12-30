@@ -21,6 +21,13 @@ export interface Cue {
   scene:string
   prop:string
 }
+export interface Voice {
+  mode:'preset'|'clone'
+  speaker?:string
+  reference?:string
+  referenceText?:string
+  style?:string
+}
 export interface Shot {
   cut?:Cut
   otherCut?:Cut
@@ -29,6 +36,7 @@ export interface Shot {
   job?:ImageJob
   title:string; scale:string; move:string; prompt:string; caption:string
   seconds:number; img:number; status:'草稿'|'已完成'; from?:number; until?:number
+  voice?:Voice
 }
 export interface Project extends Options {
   model?:Model
@@ -39,6 +47,7 @@ export interface Project extends Options {
   character?:ImageJob
   title:string; idea:string; role:string; look:string; shots:Shot[]
   locked:boolean; confirmed:boolean; step:Step; index:number
+  voice?:Voice
 }
 export interface Library {list:Project[]; current:number}
 
@@ -50,6 +59,7 @@ export const defaults:Options={type:0,engine:DEMO_CLOUD,ratio:0}
 export const num=(n:number)=>String(n).padStart(2,'0')
 export const time=(n:number)=>num(Math.floor(n/60))+':'+num(Math.floor(n%60))
 export const duration=(p:Project, end=p.shots.length)=>p.shots.slice(0,end).reduce((n,s)=>n+s.seconds,0)
+export const voiceFor=(p:Project,s:Shot):Voice|undefined=>s.voice??p.voice
 
 export const example='清晨，一只纸鹤飞进云中驿站。守信人云笙拆开它，发现了失踪多年的姐姐留下的星图。她循着星光，走上通往天宫的长桥。';
 export const seed=[

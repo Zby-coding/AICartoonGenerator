@@ -46,6 +46,6 @@ export function LibraryBackup({db,blocked,check,append}:{
       }}/>
     </div>
     <small role="status">{blocked?'浏览器旧记录无法读取，请保留原数据后再处理。':active?'请等待队列结束后重新打开「我的项目」。':message||
-      '备份含剧本、剪辑和全部素材版本。仅恢复可信的 ZIP，项目将作为副本追加，原项目保留。'}</small>
+      '备份含剧本、剪辑、全部素材版本和已用参考音频。仅恢复可信的 ZIP，项目将作为副本追加，原项目保留。'}</small>
   </section>
 }

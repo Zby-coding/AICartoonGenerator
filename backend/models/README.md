@@ -33,3 +33,23 @@ python -B -X utf8 .\comfyui\fetch_models.py --release
 若设置了 `MANAI_MODELS`，推理时会用它替代项目的 `backend/models/`，下载目录仍保持不变。可选的 H3 模型和自动动作描述所需的 Qwen GGUF、llama_cpp 需单独准备。
 
 两份主模型按 Apache License 2.0 分发，许可文本见 [LICENSE-2.0.txt](https://github.com/Zby-coding/AICartoonGenerator/releases/download/backend-models-v1/LICENSE-2.0.txt)。
+
+## 本机配音模型
+
+本机配音使用 Qwen3-TTS 12Hz 0.6B。它能在 8 GB 显存上运行，并提供九个预设音色和参考音频克隆。两份权重均为 Apache-2.0，每份约 2.5 GB：
+
+| 用途 | 模型 | 默认目录 |
+| --- | --- | --- |
+| 预设音色 | [Qwen3-TTS-12Hz-0.6B-CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice) | `models/qwen3-tts-0.6b-customvoice/` |
+| 上传音频克隆 | [Qwen3-TTS-12Hz-0.6B-Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) | `models/qwen3-tts-0.6b-base/` |
+
+在 `backend` 目录使用已安装 `modelscope` 的 Python 下载。当前机器的 ComfyUI 自带 Python 已安装该包：
+
+~~~powershell
+python -B -X utf8 -c "from modelscope import snapshot_download; snapshot_download('Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice', local_dir='models/qwen3-tts-0.6b-customvoice')"
+python -B -X utf8 -c "from modelscope import snapshot_download; snapshot_download('Qwen/Qwen3-TTS-12Hz-0.6B-Base', local_dir='models/qwen3-tts-0.6b-base')"
+~~~
+
+如果 `python` 指向的环境没有 `modelscope`，改用 ComfyUI 自带的 `python\python.exe`，或在该环境安装 `modelscope`。
+
+推理源码可安装在服务使用的 Python 环境中，也可通过 `MANAI_TTS_SOURCE` 指向 Qwen3-TTS 源码目录。默认还会查找 ComfyUI 的 `custom_nodes/ComfyUI-TD-Qwen3TTS/Qwen3-TTS/`。权重位置可用 `MANAI_TTS_CUSTOM_MODEL` 和 `MANAI_TTS_BASE_MODEL` 覆盖。模型下载后不参与 Git 提交。

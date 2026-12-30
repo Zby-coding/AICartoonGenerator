@@ -554,3 +554,22 @@ dialog h3{font-size:16px}
 .library-backup .flex{gap:10px;flex-wrap:wrap}
 .library-backup .outline{flex:1;min-height:42px;padding:0 10px}
 .library-backup small{display:block;margin-top:9px;color:#645d76;line-height:1.6;overflow-wrap:anywhere}
+
+.voice-panel{display:grid;gap:14px}
+.voice-config{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.voice-upload{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.voice-file{position:relative;overflow:hidden;cursor:pointer}
+.voice-file input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.voice-shots{display:grid;gap:8px;max-height:42vh;overflow:auto;padding-right:4px}
+.voice-row{display:grid;grid-template-columns:minmax(0,1fr) 180px auto;gap:10px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:12px}
+.voice-copy{min-width:0}
+.voice-copy b,.voice-copy small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.voice-copy small{color:var(--quiet);font-size:12px;margin-top:4px}
+.voice-row select{margin:0!important}
+.voice-audio{display:grid;gap:8px;padding:12px;border-radius:12px;background:#f5f1ff}
+.voice-audio audio{width:100%}
+@media(max-width:640px){
+  .voice-config{grid-template-columns:1fr}
+  .voice-row{grid-template-columns:1fr auto}
+  .voice-row .voice-copy{grid-column:1/-1}
+}
