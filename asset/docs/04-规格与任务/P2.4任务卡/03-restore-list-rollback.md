@@ -136,3 +136,22 @@ Blocking findings:
 2. **Spec §3 — Rollback requires additional directory allocation after publication failure.** `backend/manai/backup.py:365-381,408-421` calls `stage.mkdir()` before moving published files back. If a move fails because filesystem capacity is exhausted, rollback can fail for the same reason and leave partial contents in an originally empty destination. The current simulated disk-full test permits rollback allocations. Make rollback independent of fresh directory allocation while preserving concurrent additions, and test persistent allocation failure.
 
 3. **Spec §2 — Manifest validation errors omit the required relative path.** `backend/manai/backup.py:316` propagates `validate_version()` errors directly. For example, `commit.dirty == True` produces `成功版本不能来自有改动的工作树` without identifying `backup-manifest.json` (`backend/manai/backup_format.py:484`). Ensure metadata validation errors identify the affected relative path and preserve the original reason. Add regression coverage for malformed manifest and verification metadata.
+
+## Implementation Report
+
+- 分支 `codex/p24/03-restore-list-rollback`，复审起点 `e9c774cacd0d106f8890824d1947456a3e9606dc`，修复提交 `d667abcd2b01a7e08e28606a33cbe6ae6203e203`。本报告单独提交。
+- 变更文件为 `backend/manai/backup.py`、`frontend/tests/test_p24_backup_restore.py` 和 `asset/docs/04-规格与任务/P2.4任务卡/03-restore-list-rollback.md`（仅追加报告）。
+- verify 和 restore 的 Git 子进程不继承 GIT_*，create 保持原行为。回退直接删除标识仍匹配的恢复副本和空目录，保留并发新增项，无需再建目录。校验失败时区分版本清单和验证记录，补充相对路径并保留原始原因。
+
+### 检查记录
+
+- 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py" -k external_git -k metadata_errors -k failed_move`，修复前 3 项耗时 9.060s，3 failures、1 error。复现外部仓库干扰、磁盘满后残留 code 目录和两种元数据错误缺少文件名。
+- 沿用上一轮临时 Windows ACL 环境，将原装 python.exe、python310.dll 和系统 icacls.exe 复制到同一临时目录，仅对测试进程设置 PYTHONHOME 和 PATH。icacls.exe SHA-256 为 `CB9E55D4C02F4E55100724D2DA9A1267F49E196BD39FCDF36CEC6EA6314FAD2A`。运行后已清理，未改 ACL 测试。
+- 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`，退出 0，54 项耗时 92.737s，OK，0 failures、0 errors、0 skipped。包含外部仓库文件字节比对、持续拒绝目录分配、并发新增项保留和两份元数据错误回归。
+- 在 `frontend/` 执行 `npm run test:p23`，退出 0，15 项耗时 6.756s，OK。`npm run check` 退出 0，TypeScript 无诊断。`npm run check:docs` 退出 0，6 份文档、18 个脚本通过。
+- 在 `backend/` 对临时样本执行 `python -B -m manai backup verify <版本目录>`、`python -B -m manai backup restore <版本目录> --out <新目录>`、`python -B -m manai backup list --storage <存储目录>` 均退出 0，current 为 `20261230T041949Z-9fecc25ed6b94532a65d3031508326a8`，previous 为 null，未生成 .index.lock。重复恢复到非空目标退出 1，改写一字节后 verify 退出 1，报告 `backup-manifest.json: frontend/art/anime.png 摘要不一致`，两次失败均无标准输出。
+- 仓库根目录 `git diff --cached --check` 退出 0，修复提交的 pre-commit 类型与文档检查通过。
+
+### 偏差、风险与边界
+
+- 无范围偏差或待决问题。失败时可能重新读取并校验清单载荷以定位错误。磁盘满通过模拟持续分配失败覆盖，回退仍要求系统允许删除本次副本，无法处理进程强制终止。仅测试临时样本，未触碰真实备份、项目库或模型，未合并。
