@@ -365,3 +365,19 @@ Verdict: CHANGES REQUESTED
 Blocking findings:
 
 1. **Spec §2、§3 — 索引损坏且锁文件缺失时，校验可在上一成功版本内创建临时文件。** `backend/manai/backup.py:327-355,380-386`。当 `.index.lock` 缺失、`index.json` 损坏时，`_version_storage()` 返回 `None`，`_verification_temp()` 仅排除当前源版本。若 `TMPDIR` 指向同一存储的 `versions/v1`，校验 `versions/v2` 时会选中 `v1` 创建临时目录，随后在其中恢复 ZIP、初始化 Git 仓库并克隆代码。已通过只读内存模拟确认，合法索引时排除该路径，损坏索引时 `verify` 和 `restore` 均选中 `versions/v1`。违反工单第 29、33、37 行的隔离校验及只读要求，以及 ADR-0002 决策 2、6。应在索引损坏时仍排除可识别的备份存储及其他版本目录，保留独立副本校验能力，并补充组合回归测试。
+
+## Implementation Report
+
+- 分支 `codex/p24/03-restore-list-rollback`，第 9 轮审核记录 `0fe0cca`，修复提交 `d48ef5e9e6e57b5935dd53b82dc2cd21c1e67348`。变更文件：`backend/manai/backup.py`、`frontend/tests/test_p24_backup_restore.py`、本工单（仅追加报告）。
+- 校验临时目录不再依赖索引能否解析：按存储标记排除存储根，复用版本祖先判断排除其他版本。索引与锁均缺失时，仍能识别具有版本清单的上一份备份；仅同名 `versions` 的独立副本可正常校验。恢复保留路径继续按布局保护。未修改 `create` 或 `list` 的规则。
+
+### 检查记录
+
+- WSL PCMClawUbuntu 临时副本（`umask 077`），新增回归修复前 3 个子用例失败（0.651s），修复后 `python3 -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py" -k temp -k copied_version -k reserved_paths -v` 5 项通过（1.247s）。另实测临时目录经符号链接指向上一版本子目录，校验与恢复后存储内容及目录修改时间不变。
+- `frontend/` 下 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`：Windows 首跑 77 项、4 跳过、1 error（158.380s，已有并发回退用例移动 repo 时 WinError 5）。未改代码，单独连续复跑该用例 3 次均通过（3.957s、4.002s、4.080s）；全量复跑退出 0，77 项、73 通过、4 平台跳过（153.556s）。WSL 同命令用 `python3`，退出 0，77 项、76 通过、1 个 Windows 联接测试跳过（10.364s）。两端互补覆盖跳过项。
+- `npm run test:p23` 15 项通过（5.294s），`npm run check`、`npm run check:docs`（6 份文档、18 个脚本）均退出 0；`git diff --check`、`git diff --cached --check` 及提交钩子通过。
+- Windows `backend/` 临时双版本实测 `python -B -m manai backup verify/restore/list` 均退出 0；非空目标、图片篡改及缺锁时向损坏或缺失索引的保留路径恢复均退出 1。损坏索引并移除锁后，把 TMPDIR、TEMP、TMP 指向上一版本，校验和隔离恢复当前版本均退出 0；上一版本目录修改时间、存储快照及锁状态不变。
+
+### 偏差、风险与边界
+
+- 首跑 WinError 5 的具体原因未确认。另用临时样本模拟移动第 6 项 repo 时拒绝访问，前 5 项均回退，目标仍为空、存储快照不变，重试成功。未增加重试或放宽断言，未触碰真实备份、项目库或 GPU，未合并。
