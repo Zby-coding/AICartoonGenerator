@@ -44,3 +44,14 @@ Blocking findings:
 
 - **Spec 未通过，合并前必须修复。** `P2.4-BACKUP.md:3` 的行内 `python -m manai backup --help` 被 `frontend/tools/check-docs.mjs:36` 漏扫。已独立复现，6 条 Python 命令仅覆盖 5 条，内存替换为 `--hepl` 后文档检查仍通过，实际 CLI 退出码为 2。违反工单 `04-cli-and-docs.md:16` 和 ADR-0001。
 - 将该帮助命令移至首个现有 PowerShell 代码块，独立成行。在 `frontend/tests/test_p24_docs.py` 的 `test_guide_workflow` 中断言该完整命令行存在。无需修改扫描器或引入 Markdown 解析器。重跑 `check:docs`、`test:p24`，确认错误拼写能被拦截，提交修复及复验记录后重审。
+
+## Implementation Report
+
+- 分支：`codex/p24/04-cli-and-docs`；修复提交 `ff5c004fb140552ff2229c122cac4f6de00a978b`，对应首轮审核 `cc46a78`。
+- 变更文件：[P2.4-BACKUP.md](../../03-开发与运行/P2.4-BACKUP.md)、`frontend/tests/test_p24_docs.py`；本卡只追加复验记录。
+- 最小实现：将帮助命令放进首个代码块并增加一条整行断言，不改检查器或 CLI。
+- 文档：操作手册 6 条 Python 命令全部独立成行，5 个 PowerShell 代码块语法通过。
+- 音视频：不适用，仅修复手册示例的检查覆盖，未改生成或导出。
+- 检查结果：新增断言先失败，修后 `python -B -X utf8 -m unittest discover -s tests -p test_p24_docs.py -v` 2 项通过。将手册中的 `--help` 仅在内存中改为 `--hepl`，检查器报第 10 行、退出 1；正常 `npm run check:docs` 通过（7 份文档、19 个脚本）。
+- `npm run test:p24` Windows 80 项（76 通过、4 项平台跳过，180.547s）；WSL 同首轮命令 80 项（79 通过、1 项平台跳过，13.110s）。`npm run test:p23` 15 项通过，提交钩子与 `git diff --cached --check` 通过。
+- 风险与偏差：无新增风险或待决项。业务与构建未变，P2.2 和构建采用首轮本地结果，合入后由 CI 全量复验。
