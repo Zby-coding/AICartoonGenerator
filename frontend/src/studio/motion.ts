@@ -1,4 +1,4 @@
-import {LOCAL,num,type Project,type Shot} from './project.ts'
+import {LOCAL,num,voiceFor,type Project,type Shot} from './project.ts'
 
 export type Model='h3'|'wan'
 type Render={model:Model;profile?:'draft';elapsed?:number}
@@ -96,7 +96,7 @@ export function offset(s:Shot){
 export function cutList(p:Project){
   return {ratio:p.ratio,shots:p.shots.map(s=>({
     board:s.job?.id,clip:adopted(s)?.id,offset:offset(s),tail:s.cut?.tail??'hold',
-    seconds:s.seconds,caption:s.caption
+    seconds:s.seconds,caption:s.caption,...(voiceFor(p,s)?{voice:voiceFor(p,s)}:{})
   }))}
 }
 export const clipUrl=(id:string)=>'/api/videos/'+id+'/clip.mp4'

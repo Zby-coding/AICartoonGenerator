@@ -78,6 +78,34 @@ class ArchiveTests(unittest.TestCase):
         with create_server(target, 0) as server:
             self.assertEqual(server.jobs.get(take['id'])['status'],'success')
 
+    def test_reference_audio_is_backed_up_and_remapped_on_restore(self):
+        reference = '4'*32
+        path = self.root/'tts'/'refs'/f'{reference}.wav'
+        path.parent.mkdir(parents=True)
+        convert('-f','lavfi','-i','sine=frequency=440:duration=1','-ar','24000','-ac','1',str(path))
+        save(path.with_suffix('.json'), dict(id=reference, seconds=1.0, created=1))
+        self.db['list'][0]['voice'] = dict(mode='clone', reference=reference, referenceText='你好')
+        self.db['list'][0]['shots'][0]['voice'] = dict(
+            mode='preset', speaker='Vivian', reference=reference)
+
+        data = self.backup()
+        with ZipFile(BytesIO(data)) as archive:
+            self.assertIn(f'tts/refs/{reference}.wav', archive.namelist())
+        target = self.root/'voice-restore'
+        status, body = self.request(target, '/api/library/restore', data)
+        self.assertEqual(status, 200, body[:180])
+        restored = json.loads(body)['list'][0]
+        new_reference = restored['voice']['reference']
+        self.assertNotEqual(new_reference, reference)
+        self.assertEqual(restored['shots'][0]['voice']['reference'], new_reference)
+        self.assertEqual((target/'tts'/'refs'/f'{new_reference}.wav').read_bytes(), path.read_bytes())
+        self.assertTrue((target/'tts'/'refs'/f'{new_reference}.json').is_file())
+
+        path.unlink()
+        status, body = self.request(self.root, '/api/library/backup', self.db)
+        self.assertEqual(status, 400)
+        self.assertIn('找不到参考音频', body.decode())
+
     def test_backup_does_not_rewrite_the_live_project_library(self):
         self.db['list'][0]['shots'][0]['cut']['job'] = dict(
             kind='video',id='3'*32,status='cancelled')

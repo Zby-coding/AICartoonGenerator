@@ -232,7 +232,7 @@ function App(){
   function watch(project:Project,index=0){
     show({title:project.title+' · '+films[project.type]+'分镜预演',wide:true,body:<>
       <Player project={project} start={index} autoplay/>
-      <p className="hint">{project.shots.some(adopted)?'已采用片段与静帧':project.engine===LOCAL?'本机分镜':'示例静帧'}按分镜时长播放，含字幕，无音轨。</p>
+      <p className="hint">{project.shots.some(adopted)?'已采用片段与静帧':project.engine===LOCAL?'本机分镜':'示例静帧'}按分镜时长播放，含字幕；配音在「配音设置」中试听，导出 MP4 时合成。</p>
     </>})
   }
 

@@ -112,3 +112,15 @@ test('reuse matches the current frame, motion and exact render profile without c
   s.job.status='failed'
   assert.deepEqual(ids(),[])
 })
+
+test('voice settings are optional and can be overridden per shot',()=>{
+  const p=ready()
+  assert.equal(cutList(p).shots[0].voice,undefined)
+  p.voice={mode:'preset',speaker:'Serena'}
+  p.shots[1].voice={mode:'preset',speaker:'Vivian'}
+  p.shots[2].voice={mode:'clone',reference:'a'.repeat(32),referenceText:'参考'}
+  const cut=cutList(p)
+  assert.deepEqual(cut.shots[0].voice,p.voice)
+  assert.deepEqual(cut.shots[1].voice,p.shots[1].voice)
+  assert.deepEqual(cut.shots[2].voice,p.shots[2].voice)
+})

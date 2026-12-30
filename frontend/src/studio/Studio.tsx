@@ -11,6 +11,7 @@ import {LOCAL,DEMO_CLOUD,DEMO_LOCAL,type Engine} from './project'
 import {active,imageUrl,jobLabel,resetCharacter,restoreImage,retryable} from './images'
 import {changeStyle,clearBoth} from './continuity'
 import {ShotPlan} from './ShotPlan'
+import {VoicePanel} from './VoicePanel'
 
 export type Overlay={title:string;body:ReactNode;wide?:boolean}
 interface Props {
@@ -104,6 +105,9 @@ export function Studio({p,library,edit,update,run,generate,cancel,changeMode,not
   function openMovie(){
     show({title:'导出 MP4 成片',body:<MoviePanel p={p} complete={()=>{close();notify('已导出 MP4 成片')}}/>})
   }
+  function openVoice(){
+    show({title:'配音设置',wide:true,body:<VoicePanel p={p} update={update} edit={edit} notify={notify}/>})
+  }
   return <main id="studio">
     <div className={local?"stepbar six":"stepbar"}>{stages.map((i,n)=>
       <button key={steps[i]} aria-label={steps[i]} data-short={['剧本','角色','分镜','队列','导出','动态','精剪'][i]}
@@ -171,13 +175,14 @@ export function Studio({p,library,edit,update,run,generate,cancel,changeMode,not
       {p.step===Stage.queue&&<Queue {...{p,change,step,run,batch,stop,cancel,update}}/>}
       {p.step===Stage.preview&&<section className="box stage finalcut">
         <div className="line"><h2>{p.title}</h2><Status label="已完成"/></div>
-        <p className="note">{films[p.type]} · {ratios[p.ratio]} · {duration(p)} 秒　/　{hasVideo?'已采用 '+p.shots.filter(adopted).length+' 个动态片段':'静态分镜预演'}，含字幕，无音轨。</p>
+        <p className="note">{films[p.type]} · {ratios[p.ratio]} · {duration(p)} 秒　/　{hasVideo?'已采用 '+p.shots.filter(adopted).length+' 个动态片段':'静态分镜预演'}，含字幕，{p.shots.some(s=>s.caption.trim()&&(s.voice||p.voice))?'已配置配音':'未启用配音'}。</p>
         {p.shots.some(s=>pending(s.cut?.job))&&<p className="hint">仍有任务进行中，导出使用当前已采用的素材。</p>}
           <Player project={p} pause={modalOpen} loops={local?'all':undefined} onEditLoop={index=>step(Stage.edit,index)}/>
         <div className="line actions">
           <button className="outline" onClick={()=>step(Stage.board)}>返回编辑</button>
           <div className="flex">
             <button className="outline" onClick={()=>exportJSON(p)}>分镜 JSON</button>
+            {local&&<button className="outline" onClick={openVoice}>配音设置</button>}
             {local&&<button className="outline" onClick={()=>step(Stage.edit)}>编辑时间线</button>}
             <button className={local?'outline':'primary'} onClick={openExport}><Icon name="save"/>{hasVideo?'静帧 WebM':'导出样片'}</button>
             {local&&<button className="primary" onClick={openMovie}>导出 MP4</button>}

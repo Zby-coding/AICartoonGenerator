@@ -14,6 +14,7 @@ from .graphs import make_graph, settings, STYLES
 from .media import verify_image
 from .metrics import TaskMetrics, checksum
 from .pipeline import read, save
+from .local_voice import VoiceEngine, VoiceUnavailable, normalize_request
 
 KEY = re.compile(r"[0-9a-f]{32}")
 SIZES = ((1024, 576), (576, 1024), (768, 768))
@@ -120,6 +121,8 @@ class ImageQueue:
             return self.root / key / "motion.txt"
         if self.jobs[key]["kind"] == "video":
             return self.root / key / "result.mp4"
+        if self.jobs[key]["kind"] == "voice":
+            return self.root / key / "result.wav"
         return self.image(key)
 
     def image(self, key):
@@ -137,11 +140,16 @@ class ImageQueue:
             job = self.jobs[key]
             return {k: v for k, v in job.items() if k != "request"}
 
-    def submit(self, request, *, video=False):
+    def submit(self, request, *, video=False, voice=False):
         if video:
             validate_video(request)
+            kind = request["kind"]
+        elif voice:
+            request = normalize_request(request, self.root)
+            kind = "voice"
         else:
             validate(request)
+            kind = request["kind"]
         key = request["id"]
         with self.lock:
             if key in self.jobs:
@@ -173,13 +181,53 @@ class ImageQueue:
             if self.pending.qsize() >= 128:
                 raise Conflict("本机队列已满，请稍后重试")
             (self.root / key).mkdir()
-            job = dict(id=key, kind=request["kind"], request=request, status="queued",
-                       seed=randbits(48), step=0, total=video_steps(request) if video else 4,
+            job = dict(id=key, kind=kind, request=request, status="queued",
+                       seed=randbits(48), step=0, total=video_steps(request) if video else 1 if kind == "voice" else 4,
                        phase="等待显卡", created=time.time())
             save(self.root / key / "job.json", job)
             self.jobs[key] = job
             self.pending.put(key)
             return self.get(key)
+
+    def voice(self, text, choice):
+        request = normalize_request({"text": text, "voice": choice}, self.root)
+        key = request["id"]
+        with self.lock:
+            existing = self.jobs.get(key)
+            if existing and existing["status"] == "success":
+                if self.result(key).is_file():
+                    return self.result(key)
+                self.update(key, status="failed", error="找不到生成的素材，请重试")
+        self.submit(request, voice=True)
+        with self.lock:
+            job = self.jobs[key]
+            if job["status"] in ("failed", "cancelled"):
+                if self.pending.qsize() >= 128:
+                    raise Conflict("本机队列已满，请稍后重试")
+                self.result(key).unlink(missing_ok=True)
+                job = {name: value for name, value in job.items()
+                       if name not in ("error", "errorKind", "sha256", "seconds", "pid", "performance")}
+                job.update(status="queued", step=0, phase="等待显卡", seed=randbits(48),
+                           created=time.time())
+                save(self.root / key / "job.json", job)
+                self.jobs[key] = job
+                self.pending.put(key)
+        deadline = time.monotonic() + float(os.getenv("MANAI_TTS_TIMEOUT", "900"))
+        while time.monotonic() < deadline:
+            with self.lock:
+                job = self.jobs[key]
+                status = job["status"]
+                if status == "success":
+                    result = self.result(key)
+                    if result.is_file():
+                        return result
+                    raise ValueError("配音结果已丢失，请重试")
+                if status in ("failed", "cancelled"):
+                    if job.get("errorKind") == "unavailable":
+                        raise VoiceUnavailable(job.get("error") or "本机配音模型不可用")
+                    raise ValueError(job.get("error") or "配音生成失败")
+            time.sleep(.1)
+        raise Conflict("配音生成超时，请稍后重试")
 
     def available_videos(self, takes):
         if not isinstance(takes, list) or len(takes) > 128:
@@ -291,10 +339,15 @@ class ImageQueue:
             started = time.monotonic()
             output = None
             error = None
+            error_kind = None
             try:
                 output = await renderer.generate(self.jobs[key], progress)
                 if output is None and self.get(key)["status"] != "cancelling":
                     raise RuntimeError("本机推理没有返回素材，请重试")
+            except VoiceUnavailable as exc:
+                if self.get(key)["status"] != "cancelling":
+                    error = str(exc)[:320] or "本机配音模型不可用"
+                    error_kind = "unavailable"
             except Exception as exc:
                 if self.get(key)["status"] != "cancelling":
                     if not isinstance(exc, ValueError):
@@ -308,7 +361,8 @@ class ImageQueue:
                 if self.jobs[key]["status"] == "cancelling":
                     self.update(key, status="cancelled", seconds=elapsed)
                 elif error:
-                    self.update(key, status="failed", error=error, seconds=elapsed)
+                    extra = {"errorKind": error_kind} if error_kind else {}
+                    self.update(key, status="failed", error=error, seconds=elapsed, **extra)
                 else:
                     try:
                         output.replace(self.result(key))
@@ -342,18 +396,32 @@ class EmbeddedImages:
         self.root = root
         self.executor = None
         self.events = ImageEvents()
+        self.voice = VoiceEngine(root, comfy=home)
 
-    def release(self):
+    def release_comfy(self):
         if self.executor is not None:
             embedded.free_models(self.executor)
+
+    def release_voice(self):
+        self.voice.release()
+
+    def release(self):
+        self.release_comfy()
+        self.release_voice()
 
     async def generate(self, job, progress):
         request = job["request"]
         key, kind = job["id"], job["kind"]
+        if kind == "voice":
+            self.release_comfy()
+            if progress(phase="准备配音"):
+                return None
+            return await asyncio.to_thread(self.voice.render, job, self.root / key, progress)
         if kind in ("motion", "video"):
             from .local_video import render
             self.release()
             return await render(self.home, self.root / key, job, progress)
+        self.release_voice()
         directory = self.root / key
         reference = request["reference"] + "/result.png" if "reference" in request else None
         if reference and not (self.root / reference).is_file():
