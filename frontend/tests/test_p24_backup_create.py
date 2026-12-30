@@ -20,7 +20,7 @@ class BackupCreateTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        base = Path(temp.name)
+        base = Path(temp.name).resolve()
         self.repo, self.store = base / "repo", base / "private"
         self.library, self.package = base / "library.zip", base / "package"
         project = dict(title="测试", idea="", role="", look="", shots=[],
@@ -298,7 +298,8 @@ class BackupCreateTest(unittest.TestCase):
             if source == self.library:
                 grants = subprocess.check_output([
                     "powershell.exe", "-NoProfile", "-Command",
-                    "(Get-Acl .).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])"
+                    "[IO.DirectoryInfo]::new($PWD.Path).GetAccessControl()"
+                    ".GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])"
                     ".IdentityReference.Value"], cwd=destination.parent.parent, text=True)
                 self.assertTrue(grants.strip())
                 self.assertNotIn("S-1-5-18", grants.splitlines())
