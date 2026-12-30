@@ -60,3 +60,19 @@ Blocking findings:
 
 Reviewed commit: 1fd00c49f7d17ae9be3e9dde379712fcbd1ae97c
 Verdict: APPROVED
+
+## Implementation Report
+
+- 分支：`codex/p24/04-cli-and-docs`；经 Claude 授权快进到本地基线 `220bda6a8a44e55d0d024a7e0f201ef9e8c92642`，处理 `3c1dbae` 的 [Windows CI #52776900274](https://github.com/Zby-coding/AICartoonGenerator/actions/runs/52776900274)；修复提交 `8d7607244f1cfe6a6671aa776520b75f1a4eee2b`。
+- 变更文件：`backend/manai/backup.py`、`frontend/tests/test_p24_backup_create.py`；工单仅追加本轮记录。
+- 最小实现：保留 `mkdtemp` 独占创建。仅对本次新建的暂存根目录（复制前）和子目录（校验清单后、晋升前）复用现有 Windows 专属 ACL，再核对所有者和授权。既有存储和历史版本仍只校验，不改权限。夹具合并命令沿用测试提交身份，不依赖全局 Git 配置。
+- 文档：[完整备份与隔离恢复](../../03-开发与运行/P2.4-BACKUP.md) 的操作、格式与权限要求不变；以下记录复查方法。
+- 音视频：不适用，仅修复备份权限和测试夹具，未涉及真实推理、配音或导出。
+
+### 检查记录
+
+- 修前：禁用 Git 全局和系统配置后夹具合并退出 128；Windows Python 3.14 的空暂存目录所有者是当前用户，但 ACL 包含 SYSTEM 和 Administrators，备份失败。3.10.2 的临时夹具额外授予 SYSTEM 后也复现。修后两项通过，复制前已移除额外授权。
+- 在 `frontend/` 以进程级 `GIT_CONFIG_GLOBAL=NUL`、`GIT_CONFIG_NOSYSTEM=1` 运行 `npm run test:p24`：Windows 81 项（77 通过、4 项平台跳过，225.959s）；WSL 临时副本同首轮命令 81 项（79 通过、2 项 Windows 专项跳过，19.115s）。
+- Windows `py -3.14 -B -X utf8 -m unittest discover -s tests -p test_p24_backup_create.py` 20 项通过（82.205s）。另以临时样本实测两版各 7 个目录的所有者和唯一授权均为当前用户，第一版 ACL 未变；注入子目录初始化失败后索引字节一致、无残余暂存目录。
+- `npm run test:p23` 15 项、`npm run test:p22` 68 项工作流、11 项媒体与浏览器冒烟通过。两种画幅的测试样片各 240 帧，字幕边界偏差 0 帧。`npm run check:docs`（7 份文档、19 个脚本）、`npm run check`、`npm run build`、提交钩子与 `git diff --cached --check` 通过。根目录 `python -B -X utf8 -m unittest discover -s verify` 57 项、`node --experimental-strip-types --test verify/motion.test.mjs` 7 项通过。
+- 风险与偏差：CI 3.10.11 原始日志未区分所有者与授权错误，本机非提升进程不能证明远端默认所有者。本地基线含仅限本地合入的工作台任务（`.scratch/studio-ui/spec.md`），本卡不代为发布。待发布权限与远端基线核实、Windows Actions 通过后才能清理。未用真实九项目数据（05）。
