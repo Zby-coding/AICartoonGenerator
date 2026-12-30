@@ -168,3 +168,16 @@ Claude 确认第 5 轮修复有效。交付包和 HEAD 可达历史按同一规�
 - 分支 `codex/p24/02-backup-command`，基线 `68ae7cb`，提交 `d690116`。修改 `backend/manai/backup.py` 和 `frontend/tests/test_p24_backup_create.py`，本卡仅追加记录。
 - 检查记录：修复前 3 个历史样本均未被拒绝。修复后 `python -B -X utf8 -m unittest discover -s frontend/tests -p 'test_p24*.py'` 45 项通过，0 跳过，57.775 秒。两条输入路径均验证索引不变。当前仓库历史扫描通过，asset.msgpack 和 other.jsonlz4 未被误拦截。`git diff --cached --check`、提交钩子的类型和文档检查均通过。
 - 无范围偏差或待决问题。文件名筛查不识别伪装内容，未执行工单 05 的九项目演练。
+
+## Review — Claude Code (round 7)
+
+Verdict: CHANGES REQUESTED
+
+Claude 确认第 6 轮文件名策略通过，要求打开项目库前拒绝已知凭据文件，并要求入口和启动器指向不同的已登记文件。
+
+## Implementation Report — Claude 复审跟进（第 7 轮）
+
+- 分支 `codex/p24/02-backup-command`，基线 `68ae7cb`，提交 `09902af`。修改 `backend/manai/backup.py`、`frontend/tests/test_p24_backup_create.py`，本卡仅追加记录。
+- 验证 ZIP 前筛查项目库文件名，交付预检拒绝入口与启动器共用路径。两项回归均检查已有的两个成功版本指针不变。
+- 检查记录：`python -B -X utf8 -m unittest discover -s frontend/tests -p test_p24_backup_create.py -k credential_library -k manifest_is` 修复前 2 项失败。修复后 `python -B -X utf8 -m unittest discover -s frontend/tests -p 'test_p24*.py'` 46 项通过，0 跳过，61.895 秒。`git diff --cached --check` 和提交钩子的类型、文档检查通过。
+- 无范围偏差或待决问题。文件名规则无法识别伪装内容。未运行工单 05 的九项目演练。
