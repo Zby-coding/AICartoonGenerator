@@ -156,3 +156,15 @@ Claude 确认改名、合并路径和嵌套目录复查已修复，要求覆盖 
 - 在计算摘要和复制前拒绝以 .data-数字-of-数字 结尾的分片。PowerShell 权限检查失败时用 UTF-8 返回当前目录。中文子目录路径实测正确。
 - 检查记录：`python -B -X utf8 -m unittest discover -s frontend/tests -p test_p24_backup_create.py -k forbidden -k nested` 修复前 4 处失败，修复后 2 项通过。`python -B -X utf8 -m unittest discover -s frontend/tests -p 'test_p24*.py'` 44 项通过，0 跳过，51.660 秒。`git diff --cached --check` 和提交钩子中的类型检查、文档检查均通过。
 - 无范围偏差或待决问题。同名非权重分片也会被拒绝，未进行工单 05 的九项目演练。
+
+## Review — Claude Code (round 6)
+
+Verdict: CHANGES REQUESTED
+
+Claude 确认第 5 轮修复有效。交付包和 HEAD 可达历史按同一规则检查，保留已有规则，新增不区分大小写的 *.tflite、精确文件名 flax_model.msgpack 和 sessionstore.jsonlz4。其他 .msgpack 和 .jsonlz4 文件仍允许。Claude 将未在实际输入或规格中出现的其他假设格式列为后续加固项。
+
+## Implementation Report — Claude 复审跟进（第 6 轮）
+
+- 分支 `codex/p24/02-backup-command`，基线 `68ae7cb`，提交 `d690116`。修改 `backend/manai/backup.py` 和 `frontend/tests/test_p24_backup_create.py`，本卡仅追加记录。
+- 检查记录：修复前 3 个历史样本均未被拒绝。修复后 `python -B -X utf8 -m unittest discover -s frontend/tests -p 'test_p24*.py'` 45 项通过，0 跳过，57.775 秒。两条输入路径均验证索引不变。当前仓库历史扫描通过，asset.msgpack 和 other.jsonlz4 未被误拦截。`git diff --cached --check`、提交钩子的类型和文档检查均通过。
+- 无范围偏差或待决问题。文件名筛查不识别伪装内容，未执行工单 05 的九项目演练。
