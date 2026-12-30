@@ -69,45 +69,36 @@ def caption_image(text, size, path):
 
 
 def segment(source, shot, size, target, audio=None, audio_track=False):
-    w,h = size
-    args = ["-y"]
+    width, height = size
+    duration = str(shot["seconds"])
+    args = ["-y", "-filter_complex_threads", "2"]
     if not shot.get("clip"):
-        args.extend(["-loop","1","-framerate",str(FPS)])
-    elif shot.get("tail")=="loop" and shot["seconds"] > 5:
-        args.extend(["-stream_loop","-1"])
+        args.extend(["-framerate", str(FPS)])
+    elif shot.get("tail") == "loop" and shot["seconds"] > 5:
+        args.extend(["-stream_loop", "-1"])
     elif shot.get("offset"):
-        args.extend(["-ss",str(shot["offset"])])
-    args.extend(["-i",str(source)])
-    filters = (f"fps={FPS},scale={w}:{h}:force_original_aspect_ratio=decrease,"
-               f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,tpad=stop_mode=clone:stop_duration=10")
+        args.extend(["-ss", str(shot["offset"])])
+    args.extend(["-i", str(source)])
+    filters = (f"[0:v]fps={FPS},scale={width}:{height}:force_original_aspect_ratio=decrease,"
+               f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1")
     has_caption = bool(shot["caption"].strip())
     if has_caption:
         overlay = target.with_suffix(".png")
-        caption_image(shot["caption"],size,overlay)
-        args.extend(["-i",str(overlay)])
-    audio_index = 1 + (1 if has_caption else 0)
-    if audio is not None:
-        args.extend(["-i", str(audio)])
-    elif audio_track:
-        args.extend(["-f","lavfi","-t",str(shot["seconds"]),"-i","anullsrc=r=48000:cl=stereo"])
+        caption_image(shot["caption"], size, overlay)
+        args.extend(["-i", str(overlay)])
+        filters += "[base];[base][1:v]overlay=0:0"
+    filters += f",tpad=stop_mode=clone:stop_duration={duration}[v]"
+    sound = []
     if audio is not None or audio_track:
-        if has_caption:
-            video = f"[0:v]{filters}[base];[base][1:v]overlay=0:0[v]"
+        if audio is not None:
+            args.extend(["-i", str(audio)])
         else:
-            video = f"[0:v]{filters}[v]"
-        sound = (f"[{audio_index}:a]apad=whole_dur={shot['seconds']},"
-                 f"atrim=0:{shot['seconds']},asetpts=PTS-STARTPTS[a]")
-        convert(*args, "-filter_complex", f"{video};{sound}", "-map", "[v]", "-map", "[a]",
-                "-frames:v", str(shot["seconds"]*FPS), "-t", str(shot["seconds"]),
-                "-c:v","libx264","-preset","veryfast","-crf","17","-pix_fmt","yuv420p",
-                "-threads","2","-c:a","aac","-b:a","128k","-ar","48000","-ac","2",str(target))
-        return
-    if has_caption:
-        args.extend(["-filter_complex",f"[0:v]{filters}[base];[base][1:v]overlay=0:0"])
-    else:
-        args.extend(["-vf",filters])
-    convert(*args, "-frames:v",str(shot["seconds"]*FPS),"-an","-c:v","libx264",
-            "-preset","veryfast","-crf","17","-pix_fmt","yuv420p","-threads","2",str(target))
+            args.extend(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
+        sound = ["-map", "2:a" if has_caption else "1:a", "-af", "apad",
+                 "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"]
+    convert(*args, "-filter_complex", filters, "-map", "[v]", *sound, "-t", duration,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p",
+            "-threads", "2", str(target))
 
 
 def export_cut(jobs, payload, directory, connected=lambda: True, voice=None):
@@ -175,11 +166,11 @@ def export_cut(jobs, payload, directory, connected=lambda: True, voice=None):
                 seconds = audio_duration(audio)
                 if seconds > shot["seconds"] + .05:
                     raise ValueError(f"第 {i+1} 镜配音 {seconds:.1f} 秒，超过镜头 {shot['seconds']} 秒；请延长镜头或缩短台词")
-            target = directory/f"{i}.mp4"
+            target = directory / (f"{i}.mov" if has_audio else f"{i}.mp4")
             segment(source, shot, SIZES[ratio], target, audio=audio, audio_track=has_audio)
             file.write(f"file '{target.name}'\n")
     result = directory/"movie.mp4"
-    audio = ["-c:a","aac","-b:a","128k","-ar","48000","-ac","2"] if has_audio else []
+    audio = ["-c:a","aac","-b:a","128k"] if has_audio else []
     convert("-f","concat","-safe","1","-i",manifest.name,"-c:v","copy",*audio,
             "-movflags","+faststart",result.name,cwd=directory)
     return result

@@ -439,7 +439,7 @@ class VoiceExportTests(unittest.TestCase):
             {"board": self.board, "caption": "第二句", "seconds": 2,
              "voice": {"mode": "clone", "reference": "c" * 32}},
             {"board": self.board, "caption": "第三句", "seconds": 2},
-        ]
+        ] * 2
         (self.root / "out").mkdir()
         movie = export_cut(
             self.jobs,
@@ -447,9 +447,17 @@ class VoiceExportTests(unittest.TestCase):
             self.root / "out",
             voice=lambda text, voice, cancelled=None: audio,
         )
-        decoded = convert("-i", str(movie), "-vn", "-f", "s16le", "-ac", "1", "-ar", "16000", "-")
-        self.assertGreater(len(decoded), 16000 * 5)
-        self.assertTrue(any(decoded))
+        rate = 48000
+        frame = rate // 24
+        decoded = convert("-i", str(movie), "-vn", "-f", "s16le", "-ac", "1", "-ar", str(rate), "-")
+        samples = np.frombuffer(decoded, dtype="<i2")
+        self.assertAlmostEqual(len(samples), 12 * rate, delta=frame)
+        active = np.flatnonzero(np.abs(samples) > 1000)
+        phrases = np.split(active, np.flatnonzero(np.diff(active) > frame) + 1)
+        self.assertEqual(len(phrases), 4)
+        for phrase, start in zip(phrases, (0, 2, 6, 8)):
+            self.assertAlmostEqual(phrase[0], start * rate, delta=frame)
+            self.assertAlmostEqual(phrase[-1], (start + 1) * rate, delta=frame)
 
     def test_speech_longer_than_the_shot_is_rejected(self):
         audio = self.audio(3)
