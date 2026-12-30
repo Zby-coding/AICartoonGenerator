@@ -58,3 +58,15 @@ Status: ready-for-agent
 - 检查结果：先在旧脚本复现缺失已审 SHA、返工漏报、审核提交夹带文件三项失败。修改后 `python -m unittest verify.test_agent_loop -v` 19 项通过；`python -B -X utf8 -m unittest discover -s verify` 53 项通过。
 - 检查结果：`npm.cmd --prefix frontend run check`、`npm.cmd --prefix frontend run check:docs`（6 份文档、18 个脚本）、`git diff --check`、`git diff --cached --check`、`git diff --check a646bb4b55a44ed25cb00bdd1d2741b76ba04945...HEAD` 均退出 0；实现提交后 `git status --porcelain` 无输出。
 - 风险与边界：脚本只检验证据结构，不靠行数或关键词替代 Claude 亲审。远端核验与删除由 Claude 在批准且授权后独立执行。无范围偏差、无待决问题。
+
+## Review — Claude Code (round 1)
+
+Reviewed commit: 4de26fae220d8c8df8f72f70a95ef27845ad0590
+Verdict: CHANGES REQUESTED
+
+Claude 补充复核后撤回首轮批准，以本次复核为准。Blocking findings:
+
+1. `scripts/agent-loop.ps1:209-237` 每轮仅允许一份 Implementation Report，仅在该标题下校验证据，拒绝 `不适用（N/A）`、`N / A` 等无理由占位。
+2. `scripts/agent-loop.ps1:316-328` 仅追加审查记录，保留原工单字节、BOM 和换行。
+3. `scripts/agent-loop.ps1:608-622` 暂存审查记录后、提交前记录 `git write-tree`，提交后核验唯一父提交及完整树一致，覆盖工单模式变更。
+4. `verify/test_agent_loop.py:372-404` 补齐上述反例、BOM/换行保留及 `core.filemode=false` 下钩子修改工单模式的回归测试。
