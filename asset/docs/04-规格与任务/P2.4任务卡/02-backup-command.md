@@ -181,3 +181,16 @@ Claude 确认第 6 轮文件名策略通过，要求打开项目库前拒绝已�
 - 验证 ZIP 前筛查项目库文件名，交付预检拒绝入口与启动器共用路径。两项回归均检查已有的两个成功版本指针不变。
 - 检查记录：`python -B -X utf8 -m unittest discover -s frontend/tests -p test_p24_backup_create.py -k credential_library -k manifest_is` 修复前 2 项失败。修复后 `python -B -X utf8 -m unittest discover -s frontend/tests -p 'test_p24*.py'` 46 项通过，0 跳过，61.895 秒。`git diff --cached --check` 和提交钩子的类型、文档检查通过。
 - 无范围偏差或待决问题。文件名规则无法识别伪装内容。未运行工单 05 的九项目演练。
+
+## Review — Claude Code (round 8)
+
+Verdict: CHANGES REQUESTED
+
+Claude 确认独立启动器检查通过，要求在打开 ZIP 前拦截 Windows 将 Cookies. 解析到 Cookies 的情况。
+
+## Implementation Report — Claude 复审跟进（第 8 轮）
+
+- 分支 `codex/p24/02-backup-command`，基线 `68ae7cb`，提交 `0cff965`。修改 `backend/manai/backup.py`、`frontend/tests/test_p24_backup_create.py`，本卡仅追加记录。
+- 同时检查传入和系统解析的文件名。Windows 上尾点、尾空格及默认数据流别名均在 ZIP 检查前被拒绝，两个成功版本指针保持不变。
+- 检查记录：`python -B -X utf8 -m unittest discover -s frontend/tests -p test_p24_backup_create.py -k credential_library` 修复前 3 个子测试失败。修复后 `python -B -X utf8 -m unittest discover -s frontend/tests -p 'test_p24*.py'` 46 项通过，0 跳过，64.096 秒。`git diff --cached --check` 和提交钩子的类型、文档检查通过。
+- 无范围偏差或待决问题。文件名规则不识别伪装内容。未运行工单 05 的九项目演练。
