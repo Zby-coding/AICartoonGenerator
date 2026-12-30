@@ -181,11 +181,16 @@ class BackupCreateTest(unittest.TestCase):
         self.create()
         self.create()
         index = fmt.read_index(self.store)
-        self.library = self.library.rename(self.library.with_name("Cookies"))
-        with patch.object(backup, "is_zipfile", side_effect=AssertionError("opened")), \
-                self.assertRaisesRegex(ValueError, "Cookies"):
-            self.create()
-        self.assertEqual(fmt.read_index(self.store), index)
+        credential = self.library.rename(self.library.with_name("Cookies"))
+        names = ["Cookies"]
+        if os.name == "nt":
+            names.extend(["Cookies.", "Cookies ", "Cookies::$DATA"])
+        for name in names:
+            self.library = credential.with_name(name)
+            with self.subTest(name), patch.object(backup, "is_zipfile", side_effect=AssertionError("opened")), \
+                    self.assertRaisesRegex(ValueError, "Cookies"):
+                self.create()
+            self.assertEqual(fmt.read_index(self.store), index)
 
     def test_invalid_library(self):
         self.library.write_bytes(b"invalid")

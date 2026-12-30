@@ -187,6 +187,7 @@ def _smoke(stage, head):
 def create(library: Path, package: Path, storage: Path, *, root=delivery.REPO) -> Path:
     head = _clean_head(root)
     if (_prohibited(library.name) or fmt._is_reparse(library) or not library.is_file()
+            or _prohibited(library.resolve(strict=True).name)
             or library.stat().st_size > archive.MAX_ARCHIVE or not is_zipfile(library)):
         raise BackupError(f"项目库 ZIP 无效或超过 1 GiB {library}")
     if not package.is_dir():
