@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Verify that npm run commands mentioned in operational docs exist in package.json.
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,19 +25,26 @@ const pattern = /npm run ([\w:.-]+)/g;
 const problems = [];
 for (const file of files) {
   if (!existsSync(file)) continue;
+  const shown = relative(root, file).replaceAll("\\", "/");
   const lines = readFileSync(file, "utf8").split(/\r?\n/);
   lines.forEach((line, index) => {
     for (const match of line.matchAll(pattern)) {
       if (!scripts.has(match[1])) {
-        const shown = relative(root, file).replaceAll("\\", "/");
         problems.push(`${shown}:${index + 1} npm run ${match[1]}`);
       }
+    }
+    const command = line.trim().match(/^python -m manai (.+)$/);
+    if (command) {
+      const parsed = spawnSync("python", [
+        "-B", "-X", "utf8", "-c", "from manai.__main__ import cli; cli()", ...command[1].split(/\s+/),
+      ], { cwd: join(here, "../../backend"), encoding: "utf8" });
+      if (parsed.status !== 0) problems.push(`${shown}:${index + 1} ${line}\n${parsed.error ?? parsed.stderr}`);
     }
   });
 }
 
 if (problems.length) {
-  console.error("文档引用了 package.json 中不存在的脚本：");
+  console.error("文档中的命令无效：");
   for (const problem of problems) console.error("  " + problem);
   process.exit(1);
 }

@@ -39,6 +39,20 @@ class BackupRestoreTest(unittest.TestCase):
     def snapshot(self):
         return {p: p.read_bytes() if p.is_file() else None for p in self.store.rglob("*")}
 
+    def test_backup_cli_help_and_errors(self):
+        overview = self.cli("--help")
+        for command, hint in (("create", "项目库"), ("verify", "版本目录"),
+                              ("restore", "空目录"), ("list", "独立存储")):
+            with self.subTest(command):
+                self.assertIn(command, overview)
+                self.assertIn(hint, self.cli(command, "--help"))
+        for args in ((), ("unknown",), ("create",), ("verify",), ("restore", "v1", "--out"),
+                     ("list", "--storage", "store", "--unknown")):
+            with self.subTest(args):
+                error = self.cli(*args, status=2)
+                self.assertIn("参数", error)
+                self.assertIn("--help", error)
+
     def test_previous_and_empty_destination(self):
         first = self.create()
         self.assertIn("previous: null", backup.list_versions(self.store))

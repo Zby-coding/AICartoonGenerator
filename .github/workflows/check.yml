@@ -36,3 +36,6 @@ jobs:
       - name: Run P2.3 delivery tests
         working-directory: frontend
         run: npm run test:p23
+      - name: Run P2.4 backup tests
+        working-directory: frontend
+        run: npm run test:p24
