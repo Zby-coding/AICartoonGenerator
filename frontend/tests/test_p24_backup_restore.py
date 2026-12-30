@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,7 @@ class BackupRestoreTest(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         self.create = fixture.create
+        self.package = fixture.package
         self.repo = fixture.repo
         self.store = fixture.store
         self.out = self.store.parent / "out"
@@ -158,6 +160,32 @@ class BackupRestoreTest(unittest.TestCase):
         self.assertEqual(backup._git(target / "repo", "rev-parse", "HEAD"),
                          delivery.read_json(root / fmt.MANIFEST_NAME)["commit"]["head"])
 
+    def test_restore_preserves_empty_delivery_directories(self):
+        empty = self.package / "empty" / "nested"
+        empty.mkdir(parents=True)
+        root = self.create()
+        self.assertTrue((root / fmt.DELIVERY_DIR / "empty" / "nested").is_dir())
+        for out, existed in ((self.out, True), (self.out / "new", False)):
+            if existed:
+                out.mkdir()
+            with self.subTest(existed=existed):
+                backup.restore(root, out)
+                self.assertTrue((out / fmt.DELIVERY_DIR / "empty" / "nested").is_dir())
+
+    def test_version_ancestors_do_not_require_verification_record(self):
+        root = self.create()
+        missing = self.out.parent / root.name
+        inflight = self.store / ".stage-inflight"
+        shutil.copytree(root, missing)
+        shutil.copytree(root, inflight)
+        for ancestor in (missing, inflight):
+            (ancestor / fmt.VERIFICATION_NAME).unlink()
+            target = ancestor / "nested" / "restore"
+            with self.subTest(ancestor=ancestor.name), \
+                    self.assertRaisesRegex(backup.BackupError, "版本目录"):
+                backup.restore(root, target)
+            self.assertFalse((ancestor / "nested").exists())
+
     def test_recovery_ignores_external_git_directory(self):
         root = self.create()
         external = self.repo / ".git"
@@ -218,22 +246,42 @@ class BackupRestoreTest(unittest.TestCase):
 
     def test_concurrent_destination_entries_survive_rollback(self):
         root = self.create()
-        rename = Path.rename
         for existed in (True, False):
             out = self.out / str(existed)
             if existed:
                 out.mkdir(parents=True)
             keep = out / ".keep"
             nested = out / "library" / "unrelated"
+            injected = False
 
-            def add_files(src, dst):
-                result = rename(src, dst)
-                if dst in (out, nested.parent):
+            if existed:
+                publish = backup._publish_entry
+
+                def add_files(*args):
+                    nonlocal injected
+                    result = publish(*args)
+                    if not injected and args[2] == "library":
+                        keep.write_bytes(b"keep")
+                        nested.write_bytes(b"other")
+                        injected = True
+                    return result
+
+                replacement = patch.object(backup, "_publish_entry", side_effect=add_files)
+            else:
+                publish = backup._publish_directory
+
+                def add_directory(*args):
+                    nonlocal injected
+                    result = publish(*args)
                     keep.write_bytes(b"keep")
                     nested.write_bytes(b"other")
-                return result
+                    injected = True
+                    return result
 
-            with self.subTest(existed=existed), patch.object(Path, "rename", add_files):
+                replacement = patch.object(backup, "_publish_directory",
+                                           side_effect=add_directory)
+
+            with self.subTest(existed=existed), replacement:
                 with self.assertRaisesRegex(backup.BackupError, "恢复目标"):
                     backup.restore(root, out)
                 self.assertEqual(set(out.rglob("*")), {keep, nested.parent, nested})
@@ -281,6 +329,50 @@ class BackupRestoreTest(unittest.TestCase):
                     self.assertFalse(displaced.exists())
                     self.assertTrue((out / "library" / "项目库.zip").is_file())
 
+    @unittest.skipUnless(os.name == "posix", "exercises POSIX directory-fd operations")
+    def test_posix_destination_substitution_stays_empty(self):
+        root = self.create()
+        rename = os.rename
+        move_entry = backup._publish_entry
+        publish_directory = backup._publish_directory
+        for existed in (True, False):
+            out = self.out / f"posix-substituted-{existed}"
+            if existed:
+                out.mkdir(parents=True)
+            displaced = out.parent / f"posix-displaced-{existed}"
+            swapped = False
+
+            if existed:
+                def substitute_entry(source, target, name):
+                    nonlocal swapped
+                    result = move_entry(source, target, name)
+                    if not swapped:
+                        rename(out, displaced)
+                        out.mkdir()
+                        swapped = True
+                    return result
+
+                replacement = patch.object(backup, "_publish_entry", side_effect=substitute_entry)
+            else:
+                def substitute_directory(stage, destination, parent):
+                    nonlocal swapped
+                    result = publish_directory(stage, destination, parent)
+                    rename(out, displaced)
+                    out.mkdir()
+                    swapped = True
+                    return result
+
+                replacement = patch.object(backup, "_publish_directory",
+                                           side_effect=substitute_directory)
+
+            with self.subTest(existed=existed), replacement, \
+                    self.assertRaisesRegex(backup.BackupError, "恢复目标"):
+                backup.restore(root, out)
+            self.assertTrue(swapped)
+            self.assertEqual(list(out.iterdir()), [])
+            if displaced.exists():
+                self.assertEqual(list(displaced.iterdir()), [])
+
     def test_staging_cleanup_failure_rolls_back_publication(self):
         root = self.create()
         self.out.mkdir()
@@ -300,23 +392,26 @@ class BackupRestoreTest(unittest.TestCase):
         root = self.create()
         self.out.mkdir()
         before = set(self.out.parent.iterdir())
-        rename = Path.rename
+        publish = backup._publish_entry
         mkdir = Path.mkdir
         full = False
+        moved = 0
 
         def allocate(path, *args, **kwargs):
             if full:
                 raise OSError("disk full")
             return mkdir(path, *args, **kwargs)
 
-        def fail_second_move(src, dst):
-            nonlocal full
-            if dst.parent == self.out and any(self.out.iterdir()):
+        def fail_second_move(*args):
+            nonlocal full, moved
+            moved += 1
+            if moved == 2:
                 full = True
                 raise OSError("disk full")
-            return rename(src, dst)
+            return publish(*args)
 
-        with patch.object(Path, "rename", fail_second_move), patch.object(Path, "mkdir", allocate):
+        with patch.object(backup, "_publish_entry", side_effect=fail_second_move), \
+                patch.object(Path, "mkdir", allocate):
             with self.assertRaisesRegex(OSError, "disk full"):
                 backup.restore(root, self.out)
         self.assertEqual(list(self.out.iterdir()), [])

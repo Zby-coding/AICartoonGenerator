@@ -381,10 +381,25 @@ def verify(root: Path) -> dict:
     return _verify(root)
 
 
-def _check_restored(directory, manifest):
+def _check_restored(directory, manifest, directories=()):
+    for name in directories:
+        path = directory / name
+        if fmt._is_reparse(path) or not path.is_dir():
+            raise BackupError(f"恢复目录缺失 {name}")
     for record in manifest["files"]:
         _check_file(directory, record["path"], record)
     _check_head(directory / "repo", manifest["commit"]["head"])
+
+
+def _restore_layout(root, stage):
+    directories = []
+    for current, _, _ in os.walk(root):
+        relative = Path(current).relative_to(root)
+        if relative == Path("."):
+            continue
+        (stage / relative).mkdir(parents=True, exist_ok=True)
+        directories.append(relative.as_posix())
+    return tuple(directories)
 
 
 def _empty_target(out):
@@ -483,6 +498,13 @@ class _DirectoryAnchor:
                     break
         return self._path
 
+    def identity(self):
+        if self._fd is not None:
+            info = os.fstat(self._fd)
+        else:
+            info = self.location().lstat()
+        return info.st_dev, info.st_ino
+
     def close(self):
         if self._handle is not None:
             self._kernel32.CloseHandle(self._handle)
@@ -492,8 +514,62 @@ class _DirectoryAnchor:
             self._fd = None
 
 
-def _unpublish_anchored(anchor, tree, *, remove_self):
-    _unpublish(anchor.location(), tree, remove_self=remove_self)
+def _publish_entry(source, target, name):
+    if os.name == "nt":
+        path = source.location() if isinstance(source, _DirectoryAnchor) else source
+        return (path / name).rename(target.location() / name)
+    os.rename(name, name, src_dir_fd=source._fd, dst_dir_fd=target._fd)
+
+
+def _publish_directory(stage, out, parent):
+    if os.name == "nt":
+        return stage.rename(out)
+    os.rename(stage, out.name, dst_dir_fd=parent._fd)
+
+
+def _unpublish_at(directory_fd, name, tree, *, remove_self=True):
+    device, inode, children = tree
+    try:
+        info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if (info.st_dev, info.st_ino) != (device, inode):
+        return
+    if children is None:
+        os.unlink(name, dir_fd=directory_fd)
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    child_fd = os.open(name, flags, dir_fd=directory_fd)
+    try:
+        info = os.fstat(child_fd)
+        if (info.st_dev, info.st_ino) != (device, inode):
+            return
+        for child_name, child in children.items():
+            _unpublish_at(child_fd, child_name, child)
+        if remove_self:
+            with os.scandir(child_fd) as entries:
+                empty = next(entries, None) is None
+            if empty:
+                os.rmdir(name, dir_fd=directory_fd)
+    finally:
+        os.close(child_fd)
+
+
+def _unpublish_anchored(anchor, tree, *, remove_self, parent=None, name=None):
+    if os.name == "nt":
+        _unpublish(anchor.location(), tree, remove_self=remove_self)
+        return
+    for child_name, child in tree[2].items():
+        _unpublish_at(anchor._fd, child_name, child)
+    if remove_self and parent is not None:
+        with os.scandir(anchor._fd) as entries:
+            empty = next(entries, None) is None
+        try:
+            info = os.stat(name, dir_fd=parent._fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if empty and (info.st_dev, info.st_ino) == tree[:2]:
+            os.rmdir(name, dir_fd=parent._fd)
 
 
 def _backup_version_ancestor(out, source):
@@ -504,14 +580,10 @@ def _backup_version_ancestor(out, source):
         if not fmt._present(manifest_path):
             continue
         try:
-            manifest = fmt._read_json(manifest_path, fmt.MANIFEST_NAME)
+            fmt.read_manifest(directory)
         except BackupError:
             continue
-        if (isinstance(manifest, dict) and manifest.get("format") == fmt.FORMAT
-                and manifest.get("version") == directory.name
-                and isinstance(manifest.get("files"), list)
-                and fmt._present(directory / fmt.VERIFICATION_NAME)):
-            return directory
+        return directory
     return None
 
 
@@ -531,6 +603,8 @@ def restore(root: Path, out: Path) -> Path:
         with ExitStack() as rollback:
             with TemporaryDirectory(dir=out.parent) as temp:
                 stage = Path(temp) / "restore"
+                stage.mkdir()
+                directories = _restore_layout(root, stage)
                 for record in manifest["files"]:
                     name = record["path"]
                     dest = stage / name
@@ -538,31 +612,38 @@ def restore(root: Path, out: Path) -> Path:
                     shutil.copyfile(root / name, dest)
                 _clone(stage / fmt.CODE_FILE, stage / "repo")
                 _recovery_git(stage / "repo", "remote", "set-url", "origin", str(out / fmt.CODE_FILE))
-                _check_restored(stage, manifest)
+                _check_restored(stage, manifest, directories)
                 stage_device, stage_inode, children = _restore_tree(stage)
                 if _empty_target(out) != (existed, identity):
                     raise BackupError(f"恢复目标已改变 {out}")
                 if existed:
+                    stage_anchor = stage
+                    if os.name != "nt":
+                        stage_anchor = _DirectoryAnchor(stage)
+                        anchors.callback(stage_anchor.close)
                     target = _DirectoryAnchor(out)
                     anchors.callback(target.close)
-                    if (target.location() != out
+                    if (target.identity() != identity
                             or _restore_tree(out) != (identity[0], identity[1], {})):
                         raise BackupError(f"恢复目标已改变 {out}")
                     rollback.callback(_unpublish_anchored, target,
                                       (identity[0], identity[1], children), remove_self=False)
                     for name in children:
-                        (stage / name).rename(out / name)
+                        _publish_entry(stage_anchor, target, name)
                 else:
+                    parent = _DirectoryAnchor(out.parent)
+                    anchors.callback(parent.close)
                     target = _DirectoryAnchor(stage, allow_rename=True)
                     anchors.callback(target.close)
-                    stage.rename(out)
+                    _publish_directory(stage, out, parent)
                     rollback.callback(_unpublish_anchored, target,
-                                      (stage_device, stage_inode, children), remove_self=True)
-                _check_restored(out, manifest)
+                                      (stage_device, stage_inode, children), remove_self=True,
+                                      parent=parent, name=out.name)
                 expected = ((identity[0], identity[1], children) if existed
                             else (stage_device, stage_inode, children))
                 if _restore_tree(out) != expected:
                     raise BackupError(f"恢复目标已改变 {out}")
+                _check_restored(out, manifest, directories)
             rollback.pop_all()
     finally:
         anchors.close()
