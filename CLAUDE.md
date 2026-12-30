@@ -6,9 +6,10 @@ You are the project's decision owner and final reviewer.
 
 - Use `/grill-with-docs` to resolve product and architecture decisions and record glossary or ADR updates.
 - Use `/to-spec` and `/to-tickets` to turn agreed decisions into a spec and ready-for-agent tickets before implementation starts.
-- Hand one ready ticket to Codex with `/handoff`; reference the ticket and decision docs instead of copying them.
+- Hand one small, independently testable ticket to Codex with `/handoff` per fresh branch and worktree; reference the ticket and decision docs.
 - Review committed Codex work with `/code-review <fixed-point>` using the ticket or spec as the Spec source. Append the verdict and blocking findings to the ticket's `## Comments` section.
-- Approve and merge only when Standards and Spec both pass. Unless the user explicitly asks you to implement, leave implementation to Codex.
+- Require the smallest necessary implementation and diff, committed documentation and applicable audio/video speed, quality and sync evidence. Approve only when Standards and Spec both pass.
+- Verify the reviewed and handoff commits, then own merge, push and safe remote task branch cleanup per `docs/agents/collaboration.md`. Leave implementation to Codex unless explicitly asked otherwise.
 
 Read `docs/agents/collaboration.md` whenever planning, handing off, or reviewing Codex work.
 

@@ -13,7 +13,7 @@ merges the branch.
 Repository-relative or absolute path to a committed issue file.
 
 .PARAMETER BaseRef
-Branch or commit used to create the worktree. Defaults to main.
+Branch or commit used to create the worktree. Defaults to master.
 
 .PARAMETER MaxRounds
 Maximum Codex implementation/review rounds before the run fails. Defaults to 3.
@@ -206,16 +206,13 @@ function Assert-ImplementationReport {
     if ($previous -notmatch '(?m)^##\s+Comments\s*$' -and $added -notmatch '(?m)^##\s+Comments\s*$') {
         throw 'Codex must append the Implementation Report under the ticket Comments section'
     }
-    if ($added -notmatch '(?m)^##\s+Implementation Report\b') {
-        throw 'Codex did not append an Implementation Report heading'
+    $sections = $added -split '(?m)^##[ \t]+Implementation Report\b.*$'
+    if ($sections.Count -ne 2 -or $sections[0] -notmatch '^\s*(?:##[ \t]+Comments\s*)?$' -or
+        $sections[1] -match '(?m)^##[ \t]+') {
+        throw 'Codex must append exactly one Implementation Report under Comments'
     }
-    foreach ($heading in [regex]::Matches($added, '(?m)^##\s+(.+?)\s*$')) {
-        $title = $heading.Groups[1].Value
-        if ($title -notmatch '^(?:Comments|Implementation Report\b.*)$') {
-            throw "Codex may only append report sections under Comments, found: $title"
-        }
-    }
-    if ($added -match '(?m)^\s*Verdict:') {
+    $report = $sections[1]
+    if ($report -match '(?m)^\s*Verdict:') {
         throw 'Codex cannot append or replace a Claude review verdict'
     }
 
@@ -227,8 +224,15 @@ function Assert-ImplementationReport {
         risks = '(?i)(?:deviations?|risks?|open questions?|偏差|风险|待决|未决|边界)'
     }
     foreach ($entry in $requirements.GetEnumerator()) {
-        if ($added -notmatch $entry.Value) {
+        if ($report -notmatch $entry.Value) {
             throw "Implementation Report is missing required evidence: $($entry.Key)"
+        }
+    }
+    foreach ($field in 'Minimality|最小实现', 'Documentation|文档', 'Media|音视频') {
+        $lines = [regex]::Matches($report, "(?im)^[ \t]*-[ \t]+(?:$field)[ \t]*[:：](.*)$")
+        if ($lines.Count -ne 1 -or
+            ($lines[0].Groups[1].Value -replace '不适用|无\b|\b(?:N[ ./]*A|not\s+applicable|none)\b') -notmatch '[\p{L}\p{N}]') {
+            throw "Implementation Report requires one nonempty $field line; explain any N/A"
         }
     }
 }
@@ -301,24 +305,17 @@ function Add-ReviewComment {
     param(
         [string]$Path,
         [int]$Round,
+        [string]$ReviewedCommit,
         [string]$Verdict,
         [string]$BlockingFindings
     )
 
-    $text = ConvertTo-NormalizedText -Text ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8))
-    if ($text -notmatch '(?m)^##\s+Comments\s*$') {
-        $text += "`n## Comments`n"
-    }
-    if (-not $text.EndsWith("`n")) {
-        $text += "`n"
-    }
     $displayVerdict = $Verdict.Replace('_', ' ')
-    $text += "`n## Review — Claude Code (round $Round)`n`nVerdict: $displayVerdict`n"
+    $text = "`n`n## Review — Claude Code (round $Round)`n`nReviewed commit: $ReviewedCommit`nVerdict: $displayVerdict`n"
     if ($Verdict -ne 'APPROVED') {
         $text += "`nBlocking findings:`n`n$BlockingFindings`n"
     }
-    $encoding = New-Object System.Text.UTF8Encoding($false)
-    [IO.File]::WriteAllText($Path, $text, $encoding)
+    [IO.File]::AppendAllText($Path, $text)
 }
 
 $lockStream = $null
@@ -435,6 +432,7 @@ try {
         worktree = $worktreePath
         logs = $logDir
         rounds = 0
+        reviewed_commit = $null
         head_commit = $null
         verdict = $null
         error = $null
@@ -453,8 +451,6 @@ You are Codex, the implementer for this repository.
 
 Read AGENTS.md, CLAUDE.md, docs/agents/collaboration.md, the ticket, and any documents it references.
 Implement only the ticket's acceptance criteria. Run the required checks. Commit all work on the assigned branch and leave the worktree clean.
-Do not merge, do not modify the base branch, and do not discard unrelated work.
-Append an Implementation Report under the ticket's Comments section with the branch, commit, changed files, commands run, exact results, deviations, risks, and open questions.
 
 Ticket: {{TICKET}}
 Branch: {{BRANCH}}
@@ -463,14 +459,24 @@ Base commit: {{BASE}}
     $implementationPrompt = $implementationPrompt.Replace('{{TICKET}}', $relativeTicket)
     $implementationPrompt = $implementationPrompt.Replace('{{BRANCH}}', $branch)
     $implementationPrompt = $implementationPrompt.Replace('{{BASE}}', $baseCommit)
+    $reportPrompt = @'
+Do not merge, push, delete branches, modify the base branch, or discard unrelated work.
+Commit the smallest necessary code and a minimal diff. Update the relevant docs or document internal usage and verification in the ticket.
+Append and commit a fresh ## Implementation Report under ## Comments with branch, commit, changed files, commands run, exact results, deviations, risks and open questions. Include these three single-line bullets with real evidence:
+- Minimality: what you reused and why the changes are necessary.
+- Documentation: committed doc path or usage and verification instructions.
+- Media: for video or audio generation, composition or export, give actual before/after timings, quality and applicable sync results under identical inputs, settings and environment; explain trade-offs. Otherwise write N/A with a reason.
+'@
     $reviewPromptTemplate = @'
 You are Claude Code, this repository's decision owner and final reviewer.
 
-Review only the committed work in the supplied worktree. Do not edit files, stage, commit, merge, or change branches.
+Review only the committed work in the supplied worktree. Do not edit files, stage, commit, merge, push, delete or change branches.
 Use {{BASE}} as the fixed point and {{TICKET}} as the Spec source. Review both Standards and Spec and run:
 git diff {{BASE}}...{{HEAD}}
 The reviewed commit is {{HEAD}} on branch {{BRANCH}}.
 Use the repository's /code-review workflow when available. Report blocking findings. Approve only when both axes pass.
+Require the least necessary code and a minimal diff: verify reuse and necessity, reject unrelated refactors or redundant abstractions, not by line count.
+Check committed documentation and verify the evidence against the diff. For video or audio generation, composition or export, require actual before/after timings, quality and applicable sync checks with identical inputs, settings and environment. Reject unexplained N/A or speed gained by degrading quality.
 If changes are requested, put only the blocking findings between these two lines:
 AGENT_LOOP_BLOCKING_BEGIN
 AGENT_LOOP_BLOCKING_END
@@ -499,8 +505,6 @@ You are Codex, the implementer for this repository.
 
 Claude Code reviewed commit {{PREVIOUS}} and requested changes. Read AGENTS.md, CLAUDE.md, docs/agents/collaboration.md, the ticket, and the review below.
 Fix only the blocking findings on the same branch, rerun the required checks, commit the fixes, and leave the worktree clean.
-Do not merge, do not modify the base branch, and do not discard unrelated work.
-Append a follow-up Implementation Report under the ticket's Comments section.
 
 Ticket: {{TICKET}}
 Branch: {{BRANCH}}
@@ -509,12 +513,13 @@ Base commit: {{BASE}}
 Claude review:
 {{REVIEW}}
 '@
-            $codexPrompt = $codexPrompt.Replace('{{PREVIOUS}}', $previousHead)
+            $codexPrompt = $codexPrompt.Replace('{{PREVIOUS}}', $result.reviewed_commit)
             $codexPrompt = $codexPrompt.Replace('{{TICKET}}', $relativeTicket)
             $codexPrompt = $codexPrompt.Replace('{{BRANCH}}', $branch)
             $codexPrompt = $codexPrompt.Replace('{{BASE}}', $baseCommit)
             $codexPrompt = $codexPrompt.Replace('{{REVIEW}}', $blockingFindings)
         }
+        $codexPrompt += "`n`n$reportPrompt"
         Write-Utf8 -Path (Join-Path $logDir "codex-round-$round-prompt.txt") -Text $codexPrompt
 
         # Linked-worktree Git metadata is outside the workspace; workspace-write blocks commits.
@@ -582,17 +587,25 @@ Claude review:
         Assert-WorktreeState -Path $worktreePath -ExpectedBranch $branch -Actor 'Claude'
         Assert-BaseUnchanged -Repo $repoRoot -Ref $BaseRef -ExpectedCommit $baseCommit
 
+        $result.reviewed_commit = $headCommit
         Add-ReviewComment `
             -Path $ticketPath `
             -Round $round `
+            -ReviewedCommit $headCommit `
             -Verdict $verdict `
             -BlockingFindings $blockingFindings
         $null = Invoke-Git -Arguments @('-C', $worktreePath, 'add', '--', $relativeTicket)
+        $expectedTree = (Invoke-Git -Arguments @('-C', $worktreePath, 'write-tree')).Text
         $null = Invoke-Git -Arguments @(
             '-C', $worktreePath, 'commit', '-m', "docs: record Claude review round $round"
         )
         $reviewCommit = (Invoke-Git -Arguments @('-C', $worktreePath, 'rev-parse', 'HEAD')).Text.Trim()
         Assert-WorktreeState -Path $worktreePath -ExpectedBranch $branch -Actor 'Review recorder'
+        Assert-BaseUnchanged -Repo $repoRoot -Ref $BaseRef -ExpectedCommit $baseCommit
+        $parentAndTree = (Invoke-Git -Arguments @('-C', $worktreePath, 'show', '-s', '--format=%P %T', $reviewCommit)).Text
+        if ($parentAndTree -ne "$headCommit $expectedTree") {
+            throw 'The handoff commit must only append the Claude review record'
+        }
         $result.head_commit = $reviewCommit
         $previousHead = $reviewCommit
         $previousTicketContent = [IO.File]::ReadAllText($ticketPath, [Text.Encoding]::UTF8)
@@ -610,7 +623,8 @@ Claude review:
 
     $result.status = 'approved'
     $result | ConvertTo-Json -Depth 5 | ForEach-Object { Write-Utf8 -Path $resultPath -Text $_ }
-    Write-Host "Approved: $branch at $($result.head_commit)"
+    Write-Host "Claude approved $($result.reviewed_commit). Handoff: $branch at $($result.head_commit)"
+    Write-Host 'Claude must verify both commits before merge, push and remote branch cleanup per docs/agents/collaboration.md.'
     Write-Host "Logs: $logDir"
 } catch {
     $message = $_.Exception.Message

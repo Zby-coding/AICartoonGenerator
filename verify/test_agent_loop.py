@@ -9,6 +9,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "agent-loop.ps1"
+EVIDENCE = (
+    "- Minimality: reuse the widget file; no new dependency.\n"
+    "- Documentation: read widget.txt and check that it contains v1.\n"
+    "- Media: N/A - text files only."
+)
 
 
 @unittest.skipUnless(os.name == "nt", "agent-loop.ps1 runs on Windows PowerShell")
@@ -103,7 +108,14 @@ try {
 - Changed files: widget.txt
 - Commands run: agent-loop unittest
 - Risks: none
+$env:AGENT_TEST_EVIDENCE
 "@
+        if ($count -eq 2 -and $env:AGENT_TEST_INCOMPLETE_REWORK) {
+            $report = $report.Replace($env:AGENT_TEST_EVIDENCE, '')
+        }
+        if ($env:AGENT_TEST_EVIDENCE_BEFORE_REPORT) {
+            $report = $env:AGENT_TEST_EVIDENCE + "`n" + $report.Replace($env:AGENT_TEST_EVIDENCE, '')
+        }
         if ($env:AGENT_TEST_CHECK_RECORD_REPORT -eq '1') {
             $report = $report.Replace(
                 '- Commands run: agent-loop unittest',
@@ -111,7 +123,8 @@ try {
             )
         }
     }
-    $encoding = New-Object System.Text.UTF8Encoding($false)
+    $encoding = New-Object System.Text.UTF8Encoding([bool]$env:AGENT_TEST_BOM)
+    if ($env:AGENT_TEST_BOM) { $ticketText = $ticketText -replace "\r?\n", "`r`n" }
     [IO.File]::WriteAllText($ticket, $ticketText + $report, $encoding)
     & git add widget.txt
     & git add -- $ticketRelative
@@ -200,6 +213,7 @@ exit 0
         env["AGENT_TEST_VERDICTS"] = verdicts
         env["AGENT_TEST_BASE"] = self.base
         env["AGENT_TEST_TICKET"] = ticket
+        env["AGENT_TEST_EVIDENCE"] = EVIDENCE
         if extra_env:
             env.update(extra_env)
         return subprocess.run(
@@ -250,6 +264,11 @@ exit 0
         report = json.loads(result_files[0].read_text("utf-8-sig"))
         self.assertEqual(report["status"], "approved")
         self.assertEqual(report["rounds"], 1)
+        self.assertEqual(report["head_commit"], self.run_command("git", "rev-parse", "HEAD", cwd=worktree).stdout.strip())
+        reviewed = self.run_command("git", "rev-parse", "HEAD^", cwd=worktree).stdout.strip()
+        self.assertEqual(report["reviewed_commit"], reviewed)
+        self.assertIn(reviewed, ticket_text)
+        self.assertIn(reviewed, result.stdout)
 
     def test_codex_fixes_changes_requested_until_claude_approves(self):
         result = self.run_loop("CHANGES_REQUESTED,APPROVED")
@@ -265,6 +284,13 @@ exit 0
         rework_prompt = (self.state / "codex-prompt-2.txt").read_text("utf8")
         self.assertIn("widget.txt needs a review fix", rework_prompt)
         self.assertNotIn("Non-blocking suggestion", rework_prompt)
+        for number in (1, 2):
+            for agent in ("codex", "claude"):
+                prompt = (self.state / f"{agent}-prompt-{number}.txt").read_text("utf8").lower()
+                for requirement in ("minimal diff", "documentation", "before/after", "quality", "sync"):
+                    self.assertIn(requirement, prompt)
+        first_review = self.run_command("git", "rev-parse", "HEAD~3", cwd=worktree).stdout.strip()
+        self.assertIn(first_review, rework_prompt)
         self.assertEqual(
             len(self.run_command("git", "log", "--format=%H", f"{self.base}..HEAD", cwd=worktree).stdout.splitlines()),
             4,
@@ -333,7 +359,11 @@ exit 0
         self.assertFalse((self.state / "claude-count.txt").exists())
 
     def test_implementation_report_accepts_chinese_check_record(self):
-        result = self.run_loop(extra_env={"AGENT_TEST_CHECK_RECORD_REPORT": "1"})
+        result = self.run_loop(extra_env={
+            "AGENT_TEST_CHECK_RECORD_REPORT": "1",
+            "AGENT_TEST_EVIDENCE": "- 最小实现：复用导出器\n- 文档：docs/export.md\n"
+                                   "- 音视频：同机同素材同参数 6s → 4s，画面和音轨一致，音画偏差 0ms。",
+        })
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         ticket_text = (
             self.root
@@ -342,6 +372,69 @@ exit 0
             / ".scratch/demo/issues/01-add-widget.md"
         ).read_text("utf8")
         self.assertIn("### 检查记录", ticket_text)
+
+    def test_missing_empty_or_unexplained_evidence_blocks_review(self):
+        source = self.repo / ".scratch/demo/issues/01-add-widget.md"
+        for index, line in enumerate(EVIDENCE.splitlines()):
+            field = line.split(":")[0]
+            invalid = ["", field + ":   ", field + ": N/A", field + "：不适用。"]
+            if field == "- Media":
+                invalid.extend(["- Media: 不适用（N/A）", "- Media: N / A"])
+            for case, replacement in enumerate(invalid):
+                with self.subTest(field=field, replacement=replacement):
+                    ticket = source.with_name(f"0{index + 2}-case-{case}.md")
+                    shutil.copyfile(source, ticket)
+                    relative = ticket.relative_to(self.repo).as_posix()
+                    self.run_command("git", "add", relative)
+                    self.run_command("git", "commit", "-m", "publish evidence test")
+                    result = self.run_loop(ticket=relative, extra_env={
+                        "AGENT_TEST_EVIDENCE": EVIDENCE.replace(line, replacement),
+                    })
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(field[2:], result.stderr)
+                    self.assertFalse((self.state / "claude-count.txt").exists())
+
+    def test_rework_cannot_reuse_previous_evidence(self):
+        result = self.run_loop("CHANGES_REQUESTED,APPROVED", {"AGENT_TEST_INCOMPLETE_REWORK": "1"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Minimality", result.stderr)
+        self.assertEqual((self.state / "claude-count.txt").read_text("utf8"), "1")
+
+    def test_evidence_before_the_report_does_not_count(self):
+        result = self.run_loop(extra_env={"AGENT_TEST_EVIDENCE_BEFORE_REPORT": "1"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.state / "claude-count.txt").exists())
+
+    def test_only_one_report_per_round(self):
+        result = self.run_loop(extra_env={"AGENT_TEST_EVIDENCE": EVIDENCE + "\n## Implementation Report\n"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.state / "claude-count.txt").exists())
+
+    def test_review_preserves_ticket_bytes(self):
+        result = self.run_loop(extra_env={"AGENT_TEST_BOM": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        worktree = self.root / "repo-worktrees/codex-demo-01-add-widget"
+        ticket = ".scratch/demo/issues/01-add-widget.md"
+        reviewed = subprocess.check_output(["git", "show", f"HEAD^:{ticket}"], cwd=worktree)
+        self.assertTrue(reviewed.startswith(b"\xef\xbb\xbf# Add widget\r\n"))
+        self.assertTrue((worktree / ticket).read_bytes().startswith(reviewed))
+
+    def assert_review_hook_rejected(self, change):
+        hook = self.repo / ".git/hooks/pre-commit"
+        hook.write_text(
+            "#!/bin/sh\nif grep -q '^Verdict: APPROVED' \"$AGENT_TEST_TICKET\"; then\n"
+            f"  {change}\nfi\n", "utf8"
+        )
+        result = self.run_loop()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("review record", result.stderr.lower())
+
+    def test_review_commit_cannot_include_unreviewed_changes(self):
+        self.assert_review_hook_rejected("echo extra >> widget.txt; git add widget.txt")
+
+    def test_review_commit_cannot_change_ticket_mode(self):
+        self.run_command("git", "config", "core.filemode", "false")
+        self.assert_review_hook_rejected('git update-index --chmod=+x "$AGENT_TEST_TICKET"')
 
     def test_codex_uses_explicit_full_access_for_implementation_and_rework(self):
         result = self.run_loop("CHANGES_REQUESTED,APPROVED")
