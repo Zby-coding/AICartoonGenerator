@@ -196,3 +196,23 @@ Blocking findings:
 2. **Spec §3 — Exclude `--out` from verification temporary locations.** `backend/manai/backup.py:320–335,419–422` excludes backup storage but not the restore destination. When temporary-directory variables point to `--out`, `restore()` creates temporary recovery files there before validation completes, modifying an existing target even when the source is corrupt.
 
 3. **Spec §3 — Do not reject destinations because an unrelated ancestor contains `backup-manifest.json`.** `backend/manai/backup.py:426–428` treats filename presence as proof that the destination is inside a backup version. Restrict this rejection to actual backup-version ancestry while retaining rejection inside the source version.
+
+## Implementation Report
+
+- 分支 `codex/p24/03-restore-list-rollback`，复审起点 `8713ac7ccd3a4a4916ce78ce5c9ef2bef5401263`，修复提交 `3411ca167dc7c256b5972f039823bce54399a5f8`。本报告单独提交。
+- 变更文件为 `backend/manai/backup.py`、`frontend/tests/test_p24_backup_restore.py` 和 `asset/docs/04-规格与任务/P2.4任务卡/03-restore-list-rollback.md`（仅追加报告）。
+- 恢复为既有空目录和新建目录建立稳定的目录锚点。Windows 用目录句柄固定既有目标或跟踪新建目录改名；回滚经锚点定位，只删除本次发布的副本并保留并发新增项。
+- 内部校验接收排除路径，`restore()` 在尝试创建任何临时目录前排除 `--out`；公开 `verify()` 签名和只读行为不变。版本祖先判断改为识别真实备份版本元数据，源版本目录仍禁止作为恢复祖先。
+
+### 检查记录
+
+- 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py" -k destination_substitution -k redirected_temp_never_writes_to_restore_destination -k unrelated_manifest_filename`：修复前 3 项耗时 8.759s，3 failures、1 error；修复后 3 项耗时 9.415s，OK。
+- 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py"`，13 项耗时 45.418s，OK。
+- 在 `frontend/` 原样执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`：59 项耗时 101.729s，56 项通过、3 errors，三项均因 `icacls.exe` 返回 4294967295。随后将系统 `icacls.exe` 与 Python 安装目录的 `python.exe`、`python310.dll` 复制到同一临时目录，三个源/副本 SHA-256 分别均为 `CB9E55D4C02F4E55100724D2DA9A1267F49E196BD39FCDF36CEC6EA6314FAD2A`、`53F323D1E593EFC85553553F87A634DD8ED1266593EF7DC1EF6C808809EB8885`、`B7A7F3707BEAB109B66DE3E340E3022DD83C3A18F444FEB9E982C29CF23C29B8`。仅对该进程设置 `PYTHONHOME` 与临时 PATH 前缀，确认 Python 和 icacls 均解析到临时目录后，原样重跑上述命令：退出 0，59 项耗时 103.144s，OK，0 failures、0 errors、0 skipped。临时目录已删除并核实不存在。
+- 在 `frontend/` 执行 `npm run test:p23`，退出 0，15 项耗时 4.761s，OK。`npm run check` 退出 0，TypeScript 无诊断。`npm run check:docs` 退出 0，6 份文档、18 个脚本通过。
+- 在 `backend/` 对临时样本执行 `python -B -m manai backup verify <版本目录>`、`python -B -m manai backup restore <版本目录> --out <新目录>`、`python -B -m manai backup list --storage <独立存储目录>` 均退出 0，current 为 `20261230T045646Z-146c3b2b1989406bae3c2a1cbc7f5e7c`，previous 为 null，未生成 `.index.lock`。恢复到非空目录退出 1，stdout 为空且原文件未变；改写 `frontend/art/anime.png` 一字节后 verify 退出 1，报告 `backup-manifest.json: frontend/art/anime.png 摘要不一致`。
+- 仓库根目录 `git diff --check` 与 `git diff --cached --check` 均退出 0；修复提交的 pre-commit 类型检查与文档检查通过。
+
+### 偏差、风险与边界
+
+- 无范围偏差或待决问题。目录锚点的 Windows 路径已在本机测试；POSIX 分支使用目录文件描述符定位，未在当前 Windows 环境实际运行。现有进程被强制终止时的清理边界不变，仅验证临时样本，未触碰真实备份、项目库、模型或 GPU，未合并。
