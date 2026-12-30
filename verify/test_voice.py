@@ -159,14 +159,21 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(list(engine.models), ["base"])
 
     def test_missing_model_keeps_the_comfy_source_hint(self):
-        engine = VoiceEngine(self.root, comfy=self.root / "comfy")
-        engine.paths["custom"] = self.root / "missing"
+        with patch.dict(os.environ, {"MANAI_TTS_CUSTOM_MODEL": str(self.root / "missing")}):
+            request = normalize_request(
+                {"text": "你好", "voice": {"mode": "preset", "speaker": "Serena"}}, self.root)
+            engine = VoiceEngine(self.root, comfy=self.root / "comfy")
         self.assertEqual(engine.comfy, (self.root / "comfy").resolve())
-        request = normalize_request(
-            {"text": "你好", "voice": {"mode": "preset", "speaker": "Serena"}},
-            self.root,
-        )
         with self.assertRaisesRegex(VoiceUnavailable, "找不到配音模型"):
+            engine.render({"id": request["id"], "request": request},
+                          self.root / request["id"], lambda **values: False)
+
+    def test_engine_rejects_model_path_changed_after_request(self):
+        request = normalize_request(
+            {"text": "你好", "voice": {"mode": "preset", "speaker": "Serena"}}, self.root)
+        engine = VoiceEngine(self.root, loader=lambda *args: FakeModel())
+        engine.paths["custom"] = self.root / "retargeted"
+        with self.assertRaisesRegex(ValueError, "模型路径已变更"):
             engine.render({"id": request["id"], "request": request},
                           self.root / request["id"], lambda **values: False)
 
@@ -289,6 +296,18 @@ class VoiceTests(unittest.TestCase):
             id=request["id"], kind="board", request=request, status="success")
         with self.assertRaises(Conflict):
             jobs.submit(request, voice=True)
+
+    def test_missing_successful_voice_result_is_requeued(self):
+        jobs = ImageQueue(self.root)
+        request = {"text": "你好", "voice": {"mode": "preset", "speaker": "Serena"}}
+        created = jobs.submit(request, voice=True)
+        path = jobs.root / created["id"] / "result.wav"
+        path.write_bytes(wav_bytes())
+        jobs.update(created["id"], status="success")
+        path.unlink()
+        retried = jobs.submit(request, voice=True)
+        self.assertEqual(retried["status"], "queued")
+        self.assertEqual(jobs.pending.qsize(), 2)
 
     def test_switching_model_path_creates_a_new_voice_request(self):
         voice = {"mode": "preset", "speaker": "Serena"}

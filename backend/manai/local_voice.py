@@ -256,13 +256,13 @@ class VoiceEngine:
         directory.mkdir(parents=True, exist_ok=True)
         request = job["request"]
         kind = "base" if request["voice"]["mode"] == "clone" else "custom"
+        if request["model"] != str(self.paths[kind]):
+            raise ValueError("配音模型路径已变更，请重新提交")
         target = directory / "result.wav"
-        cache = None
-        if request["model"] == str(self.paths[kind]):
-            cache = self.root / "tts-cache" / self._cache_key(request) / "result.wav"
-            if cache.is_file() and cache.stat().st_size > 44:
-                shutil.copyfile(cache, target)
-                return target
+        cache = self.root / "tts-cache" / self._cache_key(request) / "result.wav"
+        if cache.is_file() and cache.stat().st_size > 44:
+            shutil.copyfile(cache, target)
+            return target
         if progress(phase="加载配音模型"):
             return None
         model = self._load(kind)
@@ -293,10 +293,9 @@ class VoiceEngine:
             except ImportError as exc:
                 raise VoiceUnavailable("缺少 soundfile，请在后端 Python 环境安装 soundfile") from exc
             partial.replace(target)
-            if cache is not None:
-                cache.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(target, cache.with_suffix(".partial"))
-                cache.with_suffix(".partial").replace(cache)
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(target, cache.with_suffix(".partial"))
+            cache.with_suffix(".partial").replace(cache)
             return target
         except Exception:
             partial.unlink(missing_ok=True)

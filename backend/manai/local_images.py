@@ -171,6 +171,8 @@ class ImageQueue:
             if key in self.jobs:
                 if self.jobs[key]["kind"] != kind or self.jobs[key]["request"] != request:
                     raise Conflict("任务编号已使用")
+                if voice and self.jobs[key]["status"] == "success" and not self.result(key).is_file():
+                    self.update(key, status="failed", error="找不到生成的素材，请重试")
                 if voice and self.jobs[key]["status"] in ("failed", "cancelled"):
                     self._retry_voice(key)
                 return self.get(key)
