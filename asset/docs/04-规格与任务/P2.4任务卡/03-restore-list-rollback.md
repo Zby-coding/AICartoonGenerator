@@ -252,3 +252,29 @@ Blocking findings:
 
 - 无范围偏差或待决问题。Windows 必跑套件中的 1 项平台跳过由 WSL 实测补齐。额外在 WSL 运行整份 `test_p24_backup_restore.py` 时，16 项中 15 项通过，既有 `test_previous_and_empty_destination` 在第二次 create 时因 POSIX 目录权限规则要求版本内 `frontend/` 为 0700 而报错；该断言来自未修改的 create 权限路径，本轮未扩大范围修改。
 - 目录锚点覆盖目标被并发替换时的落位和异常回退，不覆盖进程被强制终止或最终检查之后的外部写入。仅使用临时样本，未触碰真实备份、项目库、模型或 GPU，未合并。
+
+## Review — Claude Code (round 6)
+
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+1. **Standards — Rollback can delete an unrelated replacement.** `backend/manai/backup.py:427-435,533-539` checks file identity and then unlinks by name. A concurrent replacement between those operations is deleted. Use an identity-preserving removal mechanism on both platforms and add regression coverage.
+
+2. **Spec §3 — Damaged backup versions are not protected from modification.** `backend/manai/backup.py:575-586` recognizes an ancestor only when `fmt.read_manifest()` validates every payload. A previous version with a damaged payload is treated as an ordinary directory, so restore can publish inside it. Detect backup-version ancestry from validated identity/metadata without requiring healthy payloads.
+
+3. **Spec §3 — Restore can publish inside an in-progress backup stage.** `backend/manai/backup.py:575-586,600-606` does not recognize `.stage-*` before its manifest exists. Restore can place output inside that stage; backup creation then rejects the unexpected files and deletes the entire stage, including restored output. Reject storage staging directories independently of manifest presence.
+
+4. **Standards — Final destination verification occurs before payload and Git verification.** `backend/manai/backup.py:644-646` compares the destination tree, then performs lengthy hash and Git checks. Concurrent entries added during those checks escape detection and restore reports success into a mixed destination. Perform the destination-tree comparison last, after all payload and Git verification.
+
+5. **Spec §3 — One rollback error prevents cleanup of remaining entries.** `backend/manai/backup.py:437-440,547-553` aborts sibling cleanup when a concurrent addition makes `rmdir` fail. Other restored entries remain, violating the no-partial-output requirement. Continue rolling back every recorded entry and aggregate cleanup failures.
+
+6. **Standards — POSIX publication can overwrite a concurrently created directory.** `backend/manai/backup.py:521,527` uses replacing `rename`. An empty directory created at the destination after validation is silently replaced and accepted by the final comparison. Use non-replacing publication or revalidate destination identity atomically.
+
+7. **Standards — Git verification still inherits configuration that can execute hooks outside isolation.** `backend/manai/backup.py:297-300` removes `GIT_*` variables but retains global and system configuration. A configured `core.hooksPath` can execute hooks during clone and modify files outside the temporary workspace. Disable inherited hooks and other write-capable configuration for recovery Git commands.
+
+8. **Spec §3 — Renaming the destination parent can strand staging and fail cleanup.** `backend/manai/backup.py:524-527,604` anchors the destination parent but passes the staging source as an absolute path. If the parent is renamed after anchoring, publication fails and `TemporaryDirectory` cleans the stale path, leaving the staged backup behind. Address the staging source relative to the anchored parent descriptor.
+
+9. **Spec §3 — Valid restores fail when the default remote name is not `origin`.** `backend/manai/backup.py:613-614` assumes clone creates a remote named `origin`. Global `clone.defaultRemoteName` can make clone create another name, causing `remote set-url origin` to fail. Create the clone with an explicit remote name or discover the created remote.
+
+10. **Spec §3 — Existing empty mount-point destinations cannot be restored.** `backend/manai/backup.py:604,631-632` stages beside the destination parent, which may be on another filesystem. Restoring into an existing empty mount point then fails with `EXDEV`. Stage on the destination filesystem while preserving rollback to an empty target.
