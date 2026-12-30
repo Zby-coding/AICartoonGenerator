@@ -81,3 +81,18 @@ Verdict: APPROVED
 
 Reviewed commit: 7cad6d6f7512e4cd4006bcc605b47fc1053cbf69
 Verdict: APPROVED
+
+## Implementation Report
+
+- 分支：`codex/p24/04-cli-and-docs`；基线 `94a9977b71c7c5699d2010d96fd4c5b587a8d5b6`，修复提交 `c43bfeefecc72b0607d7e79d99d52ae66ddd92fd`。Claude 第四轮交接仅处理 [Windows CI #52785838869](https://github.com/Zby-coding/AICartoonGenerator/actions/runs/52785838869) 的 6 项失败。
+- 变更文件：`frontend/tests/test_p24_backup_create.py` 和本卡的追加记录。
+- 最小实现：共享夹具创建后即解析临时目录长路径，恢复测试的路径比较和故障注入使用同一基准。复制前仍独立读取实际暂存目录的 ACL，用 Windows PowerShell 的 `DirectoryInfo.GetAccessControl()` 代替依赖模块自动加载的 `Get-Acl`。不改产品、工作流、断言或跳过条件。
+- 文档：[备份与恢复手册](../../03-开发与运行/P2.4-BACKUP.md) 的命令不变。下面记录复验方法。
+- 音视频：不适用，仅修改测试夹具；浏览器样片回归不代表真实推理、配音或导出性能。
+
+### 检查记录
+
+- Windows Python 3.10.2，进程级 `GIT_CONFIG_GLOBAL=NUL`、`GIT_CONFIG_NOSYSTEM=1`。通过 `GetShortPathNameW` 设置真实 8.3 短路径 `TEMP/TMP/TMPDIR`，仅对 ACL 断言子进程禁用模块自动加载。用 `unittest` 复跑 CI 的 6 个用例：修前 1 错误、5 失败（18.465s），修后 6 通过（23.503s）。临时夹具在权限初始化后重新授予 SYSTEM 权限，复制前的原断言如期失败，暂存目录已清理。
+- `frontend/` 下 `npm run test:p24` 在上述短路径与默认路径各 81 项（均 77 通过、4 项平台跳过，236.082s / 217.760s）。`py -3.14 -B -X utf8 -m unittest discover -s tests -p test_p24_backup_create.py` 20 项通过（78.879s）。WSL 临时副本最初缺少 `python` 命令，仅在临时 PATH 提供指向 Python 3.12 的同名链接后，`python3 -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"` 81 项（79 通过、2 项 Windows 专项跳过，15.290s）。
+- `npm run check:docs`（7 份文档、19 个脚本）、`npm run check`、`npm run build`、`npm run test:p23`（15 项）、`npm run test:p22`（68 项工作流、11 项媒体、浏览器冒烟）均通过。根目录 `python -B -X utf8 -m unittest discover -s verify` 57 项、`node --experimental-strip-types --test verify/motion.test.mjs` 7 项、`git diff --check`、`git diff --cached --check` 和提交钩子通过。
+- 风险与偏差：禁用自动加载用于复现模块不可用，并非复刻托管机。仍须等待新提交的 Windows Actions 通过后才能清理。未运行 05 真实资产验收。
