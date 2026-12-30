@@ -26,11 +26,18 @@ def cli():
     video.add_argument("--comfy", type=Path, help="ComfyUI 目录，缺省读取 MANAI_COMFYUI")
     video.add_argument("--check", action="store_true", help="仅检查输入与推理环境，不采样")
     backup = commands.add_parser("backup", help="完整备份")
-    create = backup.add_subparsers(dest="backup_command", required=True).add_parser(
-        "create", help="创建并演练恢复完整备份")
+    backup_sub = backup.add_subparsers(dest="backup_command", required=True)
+    create = backup_sub.add_parser("create", help="创建并演练恢复完整备份")
     create.add_argument("--library", type=Path, required=True, help="工作台导出的项目库 ZIP")
     create.add_argument("--delivery", type=Path, required=True, help="交付包目录")
     create.add_argument("--storage", type=Path, required=True, help="仓库外的独立存储目录")
+    verify = backup_sub.add_parser("verify", help="校验完整备份")
+    verify.add_argument("version", type=Path)
+    restore = backup_sub.add_parser("restore", help="隔离恢复完整备份")
+    restore.add_argument("version", type=Path)
+    restore.add_argument("--out", type=Path, required=True)
+    listing = backup_sub.add_parser("list", help="列出成功版本")
+    listing.add_argument("--storage", type=Path, required=True)
     delivery = commands.add_parser("delivery", help="打包对照页、评分与引用素材，生成交付清单")
     delivery_sub = delivery.add_subparsers(dest="delivery_command", required=True)
     pack = delivery_sub.add_parser("package", help="生成可离线迁移的交付包")
@@ -100,8 +107,15 @@ def check_environment(api: Comfy, gpu: int):
 def main() -> int:
     args = cli()
     if args.command == "backup":
-        from .backup import create
-        print("完整备份已验证", create(args.library, args.delivery, args.storage))
+        from . import backup
+        if args.backup_command == "create":
+            print("完整备份已验证", backup.create(args.library, args.delivery, args.storage))
+        elif args.backup_command == "verify":
+            print("校验通过", backup.verify(args.version)["version"])
+        elif args.backup_command == "restore":
+            print("已隔离恢复", backup.restore(args.version, args.out))
+        else:
+            print(backup.list_versions(args.storage))
         return 0
     if args.command == "delivery":
         from .delivery import run as delivery_run

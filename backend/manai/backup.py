@@ -1,4 +1,5 @@
-"""Create a complete backup in private storage and rehearse recovery."""
+"""Create, verify, restore and list complete backups."""
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -262,3 +263,136 @@ def create(library: Path, package: Path, storage: Path, *, root=delivery.REPO) -
     finally:
         if stage.exists():
             shutil.rmtree(stage)
+
+
+def _check_file(root, name, record):
+    path = root / name
+    with fmt._file_errors(name):
+        if type(record.get("size")) is not int or path.stat().st_size != record["size"]:
+            raise BackupError(f"{name} 大小不一致")
+        if delivery.sha256(path) != record.get("sha256"):
+            raise BackupError(f"{name} SHA-256 不一致")
+
+
+def _check_environment(root, head):
+    label = fmt.ENVIRONMENT_FILE
+    env = fmt._read_json(root / label, label)
+    if (not isinstance(env, dict) or type(env.get("version")) is not int or env["version"] != 1
+            or not isinstance(env.get("commit"), dict) or env["commit"].get("head") != head
+            or not isinstance(env.get("images"), list)):
+        raise BackupError(f"{label} 格式或提交不符")
+    remaining = set(fmt.IMAGE_NAMES)
+    for image in env["images"]:
+        name = image.get("name") if isinstance(image, dict) else None
+        if (not isinstance(name, str) or name not in remaining or image.get("exists") is not True
+                or image.get("path") != f"frontend/src/studio/art/{name}.png"):
+            raise BackupError(f"{label} 图片记录无效 {name}")
+        remaining.remove(name)
+        _check_file(root, f"frontend/art/{name}.png", image)
+    if remaining:
+        raise BackupError(f"{label} 缺少图片 {min(remaining)}")
+
+
+def _check_head(repo, head):
+    try:
+        actual = _git(repo, "rev-parse", "--verify", "HEAD")
+        expected = _git(repo, "rev-parse", "--verify", f"{head}^{{commit}}")
+    except BackupError as error:
+        raise BackupError(f"{fmt.CODE_FILE} 无法解析提交 {head}: {error}") from error
+    if len(actual) != 40 or actual != expected or not expected.startswith(head.lower()):
+        raise BackupError(f"{fmt.CODE_FILE} 恢复提交不符 {actual} != {expected}")
+
+
+def _clone(bundle, repo):
+    try:
+        _git(repo.parent, "clone", "--quiet", str(bundle), str(repo))
+    except BackupError as error:
+        raise BackupError(f"{fmt.CODE_FILE} 克隆失败: {error}") from error
+
+
+def verify(root: Path) -> dict:
+    root = root.absolute()
+    manifest = fmt.validate_version(root)
+    head = manifest["commit"]["head"]
+    try:
+        _check_delivery(root / fmt.DELIVERY_DIR, verify_hashes=True)
+    except BackupError as error:
+        raise BackupError(f"{fmt.DELIVERY_MANIFEST}: {error}") from error
+    _check_environment(root, head)
+    with TemporaryDirectory() as temp:
+        work = Path(temp)
+        jobs = SimpleNamespace(root=work / "jobs", jobs={}, lock=Lock())
+        jobs.root.mkdir()
+        try:
+            with (root / fmt.LIBRARY_FILE).open("rb") as stream:
+                archive.restore(jobs, stream)
+        except Exception as error:
+            raise BackupError(f"{fmt.LIBRARY_FILE} 恢复失败: {error}") from error
+        bundle = root / fmt.CODE_FILE
+        # Verify prerequisites against an empty repository, independent of the caller's Git history.
+        _git(work, "init", "--quiet", "--bare")
+        try:
+            _git(work, "bundle", "verify", str(bundle))
+        except BackupError as error:
+            raise BackupError(f"{fmt.CODE_FILE} 校验失败: {error}") from error
+        _clone(bundle, work / "repo")
+        _check_head(work / "repo", head)
+    return manifest
+
+
+def _check_restored(directory, manifest):
+    for record in manifest["files"]:
+        _check_file(directory, record["path"], record)
+    _check_head(directory / "repo", manifest["commit"]["head"])
+
+
+def _empty_target(out):
+    exists = out.exists()
+    if fmt._is_reparse(out) or (exists and (not out.is_dir() or any(out.iterdir()))):
+        raise BackupError(f"恢复目标必须是不存在的路径或普通空目录 {out}")
+    return exists
+
+
+def restore(root: Path, out: Path) -> Path:
+    manifest = verify(root)
+    existed = _empty_target(out)
+    out = out.resolve()
+    storage = root.resolve().parent.parent
+    if any(out.is_relative_to(storage / name) for name in (".index.lock", fmt.INDEX_NAME)):
+        raise BackupError(f"恢复目标与存储索引或锁冲突 {out}")
+    for directory in (out, *out.parents):
+        if fmt._present(directory / fmt.MANIFEST_NAME):
+            raise BackupError(f"恢复目标不能位于备份版本目录内 {directory}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=out.parent) as temp:
+        stage = Path(temp) / "restore"
+        for record in manifest["files"]:
+            name = record["path"]
+            dest = stage / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / name, dest)
+        _clone(stage / fmt.CODE_FILE, stage / "repo")
+        _git(stage / "repo", "remote", "set-url", "origin", str(out / fmt.CODE_FILE))
+        _check_restored(stage, manifest)
+        if _empty_target(out) != existed:
+            raise BackupError(f"恢复目标已改变 {out}")
+        with ExitStack() as rollback:
+            if existed:
+                for child in list(stage.iterdir()):
+                    target = child.rename(out / child.name)
+                    rollback.callback(target.rename, child)
+            else:
+                stage.rename(out)
+                rollback.callback(out.rename, stage)
+            _check_restored(out, manifest)
+            rollback.pop_all()
+    return out
+
+
+def list_versions(storage: Path) -> str:
+    index = fmt.read_index(storage)
+    roles = {index["current"]: "current", index["previous"]: "previous"}
+    lines = [f"current: {index['current'] or 'null'}", f"previous: {index['previous'] or 'null'}", "versions:"]
+    for version in index["versions"]:
+        lines.append(f"versions/{version} [{roles.get(version, 'older')}]")
+    return "\n".join(lines)

@@ -1,0 +1,162 @@
+"""Exercise isolated recovery and the read-only success-version view."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+import test_p24_backup_create as fixtures
+from manai import backup, backup_format as fmt, delivery
+
+BACKEND = Path(backup.__file__).resolve().parents[1]
+
+
+class BackupRestoreTest(unittest.TestCase):
+    def setUp(self):
+        fixture = fixtures.BackupCreateTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.create = fixture.create
+        self.store = fixture.store
+        self.out = self.store.parent / "out"
+        self.lock = self.store / ".index.lock"
+
+    def cli(self, *args, status=0):
+        result = subprocess.run([sys.executable, "-B", "-m", "manai", "backup", *args],
+                                cwd=BACKEND, capture_output=True, encoding="utf8")
+        self.assertEqual(result.returncode, status, result.stderr)
+        if status:
+            self.assertFalse(result.stdout)
+            return result.stderr
+        return result.stdout
+
+    def snapshot(self):
+        return {p: p.read_bytes() if p.is_file() else None for p in self.store.rglob("*")}
+
+    def test_previous_and_empty_destination(self):
+        first = self.create()
+        self.assertIn("previous: null", backup.list_versions(self.store))
+        second = self.create()
+        (self.store / ".stage-x").mkdir()
+        (first.parent / "unknown").mkdir()
+        self.lock.unlink()
+        before = self.snapshot()
+        listing = self.cli("list", "--storage", self.store)
+        self.assertEqual(listing.strip(), backup.list_versions(self.store))
+        self.assertIn(f"current: {second.name}", listing)
+        self.assertIn(f"previous: {first.name}", listing)
+        self.assertLess(listing.index(f"versions/{first.name} [previous]"),
+                        listing.index(f"versions/{second.name} [current]"))
+        self.assertNotIn("unknown", listing)
+        self.assertNotIn(".stage-x", listing)
+        self.cli("verify", first)
+        manifest = backup.verify(first)
+        nested = self.out / "new"
+        self.cli("restore", first, "--out", nested)
+        empty = self.out / "empty"
+        empty.mkdir()
+        backup.restore(first, empty)
+        for target in (nested, empty):
+            for record in manifest["files"]:
+                self.assertEqual((target / record["path"]).read_bytes(),
+                                 (first / record["path"]).read_bytes())
+            self.assertEqual(backup._git(target / "repo", "rev-parse", "HEAD"),
+                             manifest["commit"]["head"])
+        self.assertEqual(before, self.snapshot())
+
+    def test_invalid_index_is_never_repaired(self):
+        self.store.mkdir()
+        index = self.store / fmt.INDEX_NAME
+        for data in (None, "{", "{}"):
+            if data:
+                index.write_text(data)
+            before = self.snapshot()
+            self.assertIn("index.json", self.cli("list", "--storage", self.store, status=1))
+            self.assertEqual(before, self.snapshot())
+        fmt._write_json(index, fmt.new_index())
+        self.assertIn("current: null", backup.list_versions(self.store))
+        self.assertFalse(self.lock.exists())
+
+    def test_reject_unsafe_targets_and_invalid_source(self):
+        root = self.create()
+        self.out.mkdir()
+        hidden = self.out / ".keep"
+        hidden.write_bytes(b"keep")
+        self.cli("restore", root, "--out", self.out, status=1)
+        self.assertEqual(hidden.read_bytes(), b"keep")
+        link = self.out.parent / "link"
+        empty = self.out.parent / "empty"
+        empty.mkdir()
+        link.symlink_to(empty, target_is_directory=True)
+        self.lock.unlink()
+        targets = [link, hidden, root / "nested" / "out", self.lock]
+        if sys.platform == "win32":
+            import _winapi
+            junction = self.out.parent / "junction"
+            _winapi.CreateJunction(str(empty), str(junction))
+            targets.append(junction)
+        for target in targets:
+            with self.subTest(target), self.assertRaises(ValueError):
+                backup.restore(root, target)
+        self.assertFalse((root / "nested").exists())
+        self.assertFalse(self.lock.exists())
+        path = root / fmt.IMAGE_FILES[0]
+        path.write_bytes(b"X" + path.read_bytes()[1:])
+        self.assertIn("摘要", self.cli("verify", root, status=1))
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, fmt.IMAGE_FILES[0]):
+            backup.restore(root, empty / "missing")
+        self.assertEqual(list(empty.iterdir()), [])
+
+    def test_inner_checks_even_with_updated_digests(self):
+        root = self.create()
+        manifest = fmt.validate_version(root)
+        env = delivery.read_json(root / fmt.ENVIRONMENT_FILE)
+        head = manifest["commit"]["head"][:9]
+        manifest["commit"]["head"] = env["commit"]["head"] = head
+
+        def update(name, data):
+            path = root / name
+            path.write_bytes(data)
+            record = next(r for r in manifest["files"] if r["path"] == name)
+            record.update(size=len(data), sha256=delivery.sha256(path))
+            fmt._write_json(root / fmt.MANIFEST_NAME, manifest)
+
+        update(fmt.ENVIRONMENT_FILE, json.dumps(env).encode())
+        backup.verify(root)
+        for name, data in [(fmt.CODE_FILE, b"bad bundle"), (fmt.LIBRARY_FILE, b"bad zip"),
+                           ("delivery/index.html", b"wrong"), (fmt.IMAGE_FILES[1], b"wrong"),
+                           (fmt.ENVIRONMENT_FILE, json.dumps({**env, "commit": {"head": "bad"}}).encode()),
+                           (fmt.ENVIRONMENT_FILE, json.dumps({**env, "images": []}).encode())]:
+            original = (root / name).read_bytes()
+            with self.subTest(name):
+                update(name, data)
+                with self.assertRaisesRegex(ValueError, name):
+                    backup.verify(root)
+                update(name, original)
+        manifest["commit"]["head"] = env["commit"]["head"] = "0" * 40
+        update(fmt.ENVIRONMENT_FILE, json.dumps(env).encode())
+        with self.assertRaisesRegex(ValueError, fmt.CODE_FILE):
+            backup.verify(root)
+
+    def test_failed_move_rolls_back_empty_directory(self):
+        root = self.create()
+        self.out.mkdir()
+        before = set(self.out.parent.iterdir())
+        rename = Path.rename
+
+        def fail_second_move(src, dst):
+            if dst.parent == self.out and any(self.out.iterdir()):
+                raise OSError("disk full")
+            return rename(src, dst)
+
+        with patch.object(Path, "rename", fail_second_move), self.assertRaisesRegex(OSError, "disk full"):
+            backup.restore(root, self.out)
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.assertEqual(before, set(self.out.parent.iterdir()))
+
+        with patch.object(backup, "_check_restored", side_effect=[None, ValueError("bad copy")]):
+            with self.assertRaisesRegex(ValueError, "bad copy"):
+                backup.restore(root, self.out / "new")
+        self.assertEqual(list(self.out.iterdir()), [])
