@@ -1,4 +1,4 @@
-import {useState} from 'react'
+import {useEffect,useRef,useState} from 'react'
 import type {Project, Voice} from './project'
 
 export const speakers = [
@@ -23,6 +23,7 @@ export function VoicePanel({p,update,edit,notify}:{
   const [busy,setBusy]=useState(false)
   const [uploading,setUploading]=useState(false)
   const [audio,setAudio]=useState<{url:string;label:string}>()
+  const uploadAbort=useRef<AbortController|null>(null)
   const voice=p.voice
   const shotClone=p.shots.find(s=>s.voice?.mode==='clone')?.voice
   const reference=voice?.reference??shotClone?.reference
@@ -30,6 +31,7 @@ export function VoicePanel({p,update,edit,notify}:{
   const referenceText=voice?.referenceText??matchingClone?.referenceText
   const projectValue=voice?.mode==='clone'?'clone':voice?.speaker??''
   const hasVoice=p.shots.some(s=>s.caption.trim()&&(s.voice||p.voice))
+  useEffect(()=>()=>{uploadAbort.current?.abort();uploadAbort.current=null},[])
 
   function setProject(next?:Voice){update({voice:next})}
   function choose(value:string){
@@ -51,20 +53,30 @@ export function VoicePanel({p,update,edit,notify}:{
   }
   async function upload(file:File){
     if(file.size>20*1024*1024)return setError('参考音频不能超过 20 MB')
+    const controller=new AbortController()
+    uploadAbort.current?.abort()
+    uploadAbort.current=controller
     setUploading(true)
     setError('')
     try{
       const response=await fetch('/api/tts/references',{
         method:'POST',headers:{'Content-Type':file.type||'application/octet-stream'},body:file,
+        signal:controller.signal,
       })
       const result=await response.json().catch(()=>({}))
+      if(controller.signal.aborted)return
       if(!response.ok)throw Error(result.error||'参考音频上传失败')
-      update({voice:{mode:'clone',reference:result.id,...(voice?.style?{style:voice.style}:{})}})
+      edit(item=>({...item,voice:{mode:'clone',reference:result.id,
+        ...(item.voice?.style?{style:item.voice.style}:{})}}))
       notify('已保存参考音频（'+Number(result.seconds).toFixed(1)+' 秒）')
     }catch(e){
+      if((e as Error).name==='AbortError')return
       setError((e as Error).message)
     }finally{
-      setUploading(false)
+      if(uploadAbort.current===controller){
+        uploadAbort.current=null
+        setUploading(false)
+      }
     }
   }
   function chooseShot(index:number,value:string){

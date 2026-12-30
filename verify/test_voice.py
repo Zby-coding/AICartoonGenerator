@@ -279,6 +279,15 @@ class VoiceTests(unittest.TestCase):
                 with self.assertRaises(Conflict):
                     jobs.voice("你好", {"mode": "preset", "speaker": "Serena"})
 
+    def test_voice_submission_rejects_an_existing_non_voice_job(self):
+        jobs = ImageQueue(self.root)
+        request = normalize_request(
+            {"text": "你好", "voice": {"mode": "preset", "speaker": "Serena"}}, self.root)
+        jobs.jobs[request["id"]] = dict(
+            id=request["id"], kind="board", request=request, status="success")
+        with self.assertRaises(Conflict):
+            jobs.submit(request, voice=True)
+
 
 class VoiceHttpTests(unittest.TestCase):
     def setUp(self):
@@ -312,6 +321,15 @@ class VoiceHttpTests(unittest.TestCase):
                 self.assertEqual(job["status"], "queued")
 
                 key = job["id"]
+                http.request(
+                    "POST", f"/api/images/{key}/cancel", b"{}",
+                    {"Origin": server.origin, "Content-Type": "application/json"},
+                )
+                response = http.getresponse()
+                response.read()
+                self.assertEqual(response.status, 404)
+                self.assertEqual(server.jobs.get(key)["status"], "queued")
+
                 (self.root / key / "result.wav").write_bytes(wav_bytes())
                 server.jobs.update(key, status="success")
                 http.request("GET", f"/api/tts/{key}", headers={"Origin": server.origin})
@@ -332,6 +350,30 @@ class VoiceHttpTests(unittest.TestCase):
                 response = http.getresponse()
                 response.read()
                 self.assertEqual(response.status, 415)
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_export_accepts_full_voice_payload_within_limit(self):
+        shots = [{
+            "board": "0" * 32, "seconds": 2, "caption": "台词",
+            "voice": {"mode": "clone", "reference": "c" * 32,
+                      "referenceText": "文" * 500, "style": "柔" * 300},
+        } for _ in range(120)]
+        payload = json.dumps({"ratio": 2, "shots": shots}, ensure_ascii=False).encode()
+        self.assertGreater(len(payload), 256000)
+        with create_server(self.root, 0) as server:
+            thread = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)
+            thread.start()
+            try:
+                http = HTTPConnection(*server.server_address, timeout=10)
+                http.request(
+                    "POST", "/api/export", payload,
+                    {"Origin": server.origin, "Content-Type": "application/json"},
+                )
+                response = http.getresponse()
+                response.read()
+                self.assertEqual(response.status, 409)
             finally:
                 server.shutdown()
                 thread.join()

@@ -152,6 +152,7 @@ class Handler(BaseHTTPRequestHandler):
         if post:
             size = int(self.headers.get("Content-Length", "0"))
             limit = {"/api/library/backup":MAX_JSON, "/api/library/restore":MAX_ARCHIVE,
+                     "/api/export":1_000_000,
                      "/api/tts/references":MAX_REFERENCE}.get(path, 256000)
             if not 0 < size <= limit:
                 message = "参考音频不能超过 20 MB" if path == "/api/tts/references" else "请求过大或为空，备份上限 1 GiB"
@@ -174,9 +175,13 @@ class Handler(BaseHTTPRequestHandler):
             task = jobs.get(voice[1])
             if task["kind"] != "voice":
                 raise KeyError
-        elif match or video:
-            task = jobs.get((match or video)[1])
-            if (task["kind"] in ("motion", "video")) != bool(video):
+        elif match:
+            task = jobs.get(match[1])
+            if task["kind"] not in ("character", "board"):
+                raise KeyError
+        elif video:
+            task = jobs.get(video[1])
+            if task["kind"] not in ("motion", "video"):
                 raise KeyError
         if post:
             if self.headers.get_content_type() != "application/json":

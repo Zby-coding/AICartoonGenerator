@@ -169,7 +169,7 @@ class ImageQueue:
         key = request["id"]
         with self.lock:
             if key in self.jobs:
-                if self.jobs[key]["request"] != request:
+                if self.jobs[key]["kind"] != kind or self.jobs[key]["request"] != request:
                     raise Conflict("任务编号已使用")
                 if voice and self.jobs[key]["status"] in ("failed", "cancelled"):
                     self._retry_voice(key)
