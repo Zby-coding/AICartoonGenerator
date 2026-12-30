@@ -278,3 +278,23 @@ Blocking findings:
 9. **Spec §3 — Valid restores fail when the default remote name is not `origin`.** `backend/manai/backup.py:613-614` assumes clone creates a remote named `origin`. Global `clone.defaultRemoteName` can make clone create another name, causing `remote set-url origin` to fail. Create the clone with an explicit remote name or discover the created remote.
 
 10. **Spec §3 — Existing empty mount-point destinations cannot be restored.** `backend/manai/backup.py:604,631-632` stages beside the destination parent, which may be on another filesystem. Restoring into an existing empty mount point then fails with `EXDEV`. Stage on the destination filesystem while preserving rollback to an empty target.
+
+## Implementation Report
+
+- 分支 `codex/p24/03-restore-list-rollback`，复审起点 `6575eb73e4c0fc37204f4259a50e12484a8bb85d`，修复提交 `ba97fb740acd1f94c17bb33ea051b15b826f301e`。本报告单独提交。
+- 变更文件为 `backend/manai/backup.py`、`frontend/tests/test_p24_backup_restore.py` 和 `asset/docs/04-规格与任务/P2.4任务卡/03-restore-list-rollback.md`（仅追加报告）。
+- 针对第六轮 10 项阻塞意见，Windows 回退用同一对象句柄复核身份和删除，POSIX 在发布前预留私有目录，回退时先无覆盖移入再核对身份，若被替换则无覆盖移回。各项清理独立执行并汇总错误。POSIX 落位通过目录描述符无覆盖重命名，临时目录清理也锚定到原父目录。既有挂载点在目标文件系统暂存。
+- 按目录名和清单元数据识别损坏版本，保护尚未写清单的存储暂存目录。恢复用 Git 禁用系统及全局配置、钩子，显式指定 origin。落位后先核对载荷与 Git 提交，再比对完整目录树。
+
+### 检查记录
+
+- 在 WSL 的独立临时副本执行 `umask 077` 和 `python3 -B -X utf8 -m unittest discover -s tests -p test_p24_backup_restore.py`。修复前按 `-k posix_ -k mount_point -k final_head -k damaged_version -k global_hooks` 选取 7 项，1.376s，含子测试共 10 failures。强化磁盘满用例后 `-k failed_move` 复现 1 failure，预留回退目录后整份 23 项全部通过，4.639s，0 跳过。另在 `unshare --mount --propagation private` 中以 8 MiB tmpfs 实测跨设备挂载点，失败回退为空、再次恢复并核对代码包字节均通过，已卸载并清理。
+- Windows 系统路径 `icacls.exe /?` 退出 -1。将 python.exe、python310.dll 和 System32 的 icacls.exe 复制到同一临时目录，逐一比对源与副本 SHA-256，均一致，icacls 的摘要为 `CB9E55D4C02F4E55100724D2DA9A1267F49E196BD39FCDF36CEC6EA6314FAD2A`。仅在测试进程设置原安装目录 PYTHONHOME 和临时 PATH 前缀，核实 Python 与 icacls 解析到副本。测试结束已删除副本及目录并核实不存在。
+- 在 `frontend/` 原样执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`，退出 0，69 项运行，66 通过、3 项 POSIX 专用测试跳过、0 failures、0 errors，128.568s。3 项跳过均已在 WSL 通过。
+- 在 `frontend/` 执行 `npm run test:p23`，退出 0，15 项全部通过，5.278s。`npm run check` 退出 0，TypeScript 无诊断。`npm run check:docs` 退出 0，6 份文档、18 个脚本通过。
+- 在 `backend/` 对临时样本执行 `python -B -m manai backup verify <版本目录>`、`python -B -m manai backup restore <版本目录> --out <新目录>`、`python -B -m manai backup list --storage <存储目录>`，均退出 0，current 为 `20261230T072926Z-d955b02eabd247ac94eb61217b8e34dd`，previous 为 null。非空目标 restore 退出 1，原文件和存储快照不变。改写一个字节后 verify 退出 1，点名 `frontend/art/anime.png` 摘要不一致。两次失败均无标准输出，未生成 .index.lock。
+- 仓库根目录 `git diff --check` 与 `git diff --cached --check` 均退出 0，修复提交的 pre-commit 类型检查与文档检查均通过。
+
+### 偏差、风险与边界
+
+- 默认 Ubuntu 缺少虚拟磁盘，改用 PCMClawUbuntu。仅实测 Windows 和 WSL Linux，未实测 macOS。POSIX 缺少无覆盖重命名接口时拒绝发布。并发写入可发生在最后检查之后，进程强制终止或操作系统拒绝清理时无法保证回退。仅用临时样本，未修改 create、索引规则或基线分支，未合并。
