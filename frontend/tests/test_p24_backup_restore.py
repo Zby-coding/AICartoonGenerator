@@ -83,6 +83,21 @@ class BackupRestoreTest(unittest.TestCase):
         self.assertIn("current: null", backup.list_versions(self.store))
         self.assertFalse(self.lock.exists())
 
+    def test_restore_protects_reserved_paths_without_a_valid_index(self):
+        root = self.create()
+        self.lock.unlink()
+        index = self.store / fmt.INDEX_NAME
+        index.write_bytes(b"{")
+        before = self.snapshot()
+        with self.assertRaisesRegex(backup.BackupError, "存储索引或锁"):
+            backup.restore(root, self.lock / "out")
+        self.assertEqual(before, self.snapshot())
+        index.unlink()
+        for path in (self.lock, index):
+            with self.subTest(path=path), self.assertRaisesRegex(backup.BackupError, "存储索引或锁"):
+                backup.restore(root, path / "out")
+            self.assertFalse(path.exists())
+
     def test_reject_unsafe_targets_and_invalid_source(self):
         root = self.create()
         self.out.mkdir()

@@ -695,7 +695,7 @@ def restore(root: Path, out: Path) -> Path:
     existed, identity = _empty_target(out)
     out = out.resolve()
     source = root.resolve()
-    storage = _version_storage(source)
+    storage = source.parent.parent if source.parent.name.casefold() == "versions" else None
     if storage and any(out.is_relative_to(storage / name) for name in (".index.lock", fmt.INDEX_NAME)):
         raise BackupError(f"恢复目标与存储索引或锁冲突 {out}")
     ancestor = _backup_version_ancestor(out, source)
