@@ -333,3 +333,11 @@ Blocking findings:
 ### 偏差、风险与边界
 
 - Windows 卷 GUID 使用路径样本验证，未实挂无盘符卷，未实测 macOS。未触碰真实备份、项目库或 GPU，未合并。进程被强制终止及最终校验后的外部写入仍不在回退保障范围内。
+
+## Review — Claude Code (round 8)
+
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+1. **Spec §3 — 索引损坏且锁文件缺失时，恢复会创建 `.index.lock` 目录。** `backend/manai/backup.py:327-338,698-704`。`_version_storage()` 在 `.index.lock` 不存在且 `read_index()` 校验失败时返回 `None`，导致 `restore()` 跳过存储保留路径检查。对于载荷完整、索引损坏的版本，指定 `--out <storage>/.index.lock/out`，第 704 行会将 `.index.lock` 创建为目录，阻断后续文件加锁。已通过只读内存模拟确认，合法索引时正确拒绝，损坏索引时进入 `mkdir(<storage>/.index.lock, parents=True, exist_ok=True)`。违反工单第 42、60 行明确要求的恢复不得创建或修改 `.index.lock`。应使保留路径保护在索引损坏时仍然生效，并补充锁缺失与索引损坏组合的回归测试。
