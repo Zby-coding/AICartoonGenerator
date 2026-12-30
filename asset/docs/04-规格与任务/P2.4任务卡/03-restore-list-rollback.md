@@ -184,3 +184,15 @@ Blocking findings:
 ### 偏差、风险与边界
 
 - 无范围偏差或待决问题。若没有可用的存储外临时目录，校验会报错退出。清理故障由测试模拟，回退仍依赖操作系统允许删除本次恢复的副本。仅使用临时样本，未触碰真实备份、项目库或模型，未合并。
+
+## Review — Claude Code (round 4)
+
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+1. **Standards — Preserve destination identity through publication and rollback.** `backend/manai/backup.py:442–455` checks destination identity before moving children and detects substitution only after publication. Rollback then resolves paths through the substituted destination, leaving earlier copies in the displaced original directory. This violates ADR-0002 decision 6 and ticket §3.
+
+2. **Spec §3 — Exclude `--out` from verification temporary locations.** `backend/manai/backup.py:320–335,419–422` excludes backup storage but not the restore destination. When temporary-directory variables point to `--out`, `restore()` creates temporary recovery files there before validation completes, modifying an existing target even when the source is corrupt.
+
+3. **Spec §3 — Do not reject destinations because an unrelated ancestor contains `backup-manifest.json`.** `backend/manai/backup.py:426–428` treats filename presence as proof that the destination is inside a backup version. Restrict this rejection to actual backup-version ancestry while retaining rejection inside the source version.
