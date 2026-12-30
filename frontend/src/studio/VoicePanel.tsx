@@ -26,7 +26,8 @@ export function VoicePanel({p,update,edit,notify}:{
   const voice=p.voice
   const shotClone=p.shots.find(s=>s.voice?.mode==='clone')?.voice
   const reference=voice?.reference??shotClone?.reference
-  const referenceText=voice?.referenceText??shotClone?.referenceText
+  const matchingClone=p.shots.find(s=>s.voice?.mode==='clone'&&s.voice.reference===reference)?.voice
+  const referenceText=voice?.referenceText??matchingClone?.referenceText
   const projectValue=voice?.mode==='clone'?'clone':voice?.speaker??''
   const hasVoice=p.shots.some(s=>s.caption.trim()&&(s.voice||p.voice))
 
@@ -139,9 +140,9 @@ export function VoicePanel({p,update,edit,notify}:{
     <div className="voice-shots">
       {p.shots.map((shot,index)=><div className="voice-row" key={index}>
         <div className="voice-copy"><b>{String(index+1).padStart(2,'0')} · {shot.title}</b><small>{shot.caption||'（无台词）'}</small></div>
-        <select aria-label={'镜头 '+(index+1)+' 音色'} value={shot.voice?.mode==='clone'?'clone':shot.voice?.mode==='preset'?shot.voice.speaker??'':'inherit'}
+        <select aria-label={'镜头 '+(index+1)+' 音色'} value={shot.voice?.mode==='clone'?'clone':shot.voice?.mode==='preset'?shot.voice.speaker??'':''}
           onChange={e=>chooseShot(index,e.target.value)}>
-          <option value="inherit">跟随项目</option>
+          <option value="">跟随项目</option>
           {speakers.map(([id,description])=><option key={id} value={id}>{id} · {description}</option>)}
           {reference&&<option value="clone">克隆音色</option>}
         </select>

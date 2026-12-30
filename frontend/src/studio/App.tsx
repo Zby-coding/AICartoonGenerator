@@ -33,7 +33,7 @@ function openLibrary(){
     raw:null,blocked:raw!==null}
 }
 
-function Modal({overlay,close}:{overlay:Overlay;close:()=>void}){
+function Modal({overlay,close,project}:{overlay:Overlay;close:()=>void;project?:Project}){
   const dialog=useRef<HTMLDialogElement>(null)
   useEffect(()=>{
     const el=dialog.current!
@@ -49,7 +49,7 @@ function Modal({overlay,close}:{overlay:Overlay;close:()=>void}){
     <div className="line"><h3 id="dialog-title">{overlay.title}</h3>
       <button className="x" aria-label="关闭" onClick={close}><Icon name="x"/></button>
     </div>
-    {overlay.body}
+    {typeof overlay.body==='function'?(project&&overlay.body(project)):overlay.body}
   </dialog>
 }
 
@@ -140,7 +140,7 @@ function App(){
   }
 
   function edit(change:(item:Project)=>Project){
-    setDb(old=>({...old,list:old.list.map((item,i)=>i===db.current?change(item):item)}))
+    setDb(old=>({...old,list:old.list.map((item,i)=>i===old.current?change(item):item)}))
   }
   function update(changes:Partial<Project>){
     edit(item=>({...item,...changes}))
@@ -290,7 +290,7 @@ function App(){
       e.target.value=''
       if(source)void importScript(source)
     }}/>
-    {overlay&&<Modal overlay={overlay} close={close}/>}
+    {overlay&&<Modal overlay={overlay} close={close} project={p}/>}
     <div id="toast" role="status" aria-live="polite" className={message?'vis':''}>{message}</div>
   </>
 }

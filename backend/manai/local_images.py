@@ -212,18 +212,16 @@ class ImageQueue:
         key = request["id"]
         with self.lock:
             existing = self.jobs.get(key)
-            owned = existing is None or existing["status"] in ("failed", "cancelled")
+            if existing and (existing["kind"] != "voice" or existing["request"] != request):
+                raise Conflict("任务编号已使用")
             if existing and existing["status"] == "success":
                 if self.result(key).is_file():
                     return self.result(key)
                 self.update(key, status="failed", error="找不到生成的素材，请重试")
-                owned = True
         self.submit(request, voice=True)
         deadline = time.monotonic() + float(os.getenv("MANAI_TTS_TIMEOUT", "900"))
         while time.monotonic() < deadline:
             if cancelled():
-                if owned:
-                    self.cancel(key)
                 raise ConnectionAbortedError
             with self.lock:
                 job = self.jobs[key]

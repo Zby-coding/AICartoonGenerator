@@ -13,7 +13,7 @@ import {changeStyle,clearBoth} from './continuity'
 import {ShotPlan} from './ShotPlan'
 import {VoicePanel} from './VoicePanel'
 
-export type Overlay={title:string;body:ReactNode;wide?:boolean}
+export type Overlay={title:string;body:ReactNode|((project:Project)=>ReactNode);wide?:boolean}
 interface Props {
   p:Project
   library:Project[]
@@ -106,7 +106,8 @@ export function Studio({p,library,edit,update,run,generate,cancel,changeMode,not
     show({title:'导出 MP4 成片',body:<MoviePanel p={p} complete={()=>{close();notify('已导出 MP4 成片')}}/>})
   }
   function openVoice(){
-    show({title:'配音设置',wide:true,body:<VoicePanel p={p} update={update} edit={edit} notify={notify}/>})
+    show({title:'配音设置',wide:true,body:current=>
+      <VoicePanel p={current} update={update} edit={edit} notify={notify}/>})
   }
   return <main id="studio">
     <div className={local?"stepbar six":"stepbar"}>{stages.map((i,n)=>

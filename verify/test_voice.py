@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 from PIL import Image
 
-from backend.manai.local_images import ImageQueue
+from backend.manai.local_images import Conflict, ImageQueue
 from backend.manai.local_server import create_server
 from backend.manai.local_voice import (
     MAX_REFERENCE,
@@ -251,7 +251,7 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(retried["status"], "queued")
         self.assertNotIn("error", retried)
 
-    def test_voice_wait_cancels_the_job_it_started(self):
+    def test_voice_wait_stops_without_cancelling_a_shared_job(self):
         jobs = ImageQueue(self.root)
         checks = 0
 
@@ -263,7 +263,21 @@ class VoiceTests(unittest.TestCase):
         with self.assertRaises(ConnectionAbortedError):
             jobs.voice("你好", {"mode": "preset", "speaker": "Serena"},
                        cancelled=cancelled)
-        self.assertEqual(next(iter(jobs.jobs.values()))["status"], "cancelled")
+        self.assertEqual(next(iter(jobs.jobs.values()))["status"], "queued")
+
+    def test_voice_rejects_an_existing_job_with_a_different_identity(self):
+        request = normalize_request(
+            {"text": "你好", "voice": {"mode": "preset", "speaker": "Serena"}}, self.root)
+        for kind, stored in (
+            ("board", request),
+            ("voice", {**request, "text": "别的台词"}),
+        ):
+            with self.subTest(kind=kind):
+                jobs = ImageQueue(self.root)
+                jobs.jobs[request["id"]] = dict(
+                    id=request["id"], kind=kind, request=stored, status="success")
+                with self.assertRaises(Conflict):
+                    jobs.voice("你好", {"mode": "preset", "speaker": "Serena"})
 
 
 class VoiceHttpTests(unittest.TestCase):
