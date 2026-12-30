@@ -124,6 +124,40 @@ class BackupRestoreTest(unittest.TestCase):
                 writes.extend(args[0] for args, _ in created.call_args_list)
                 self.assertFalse([p for p in writes if Path(p).resolve().is_relative_to(self.store)])
 
+    def test_redirected_temp_never_writes_to_restore_destination(self):
+        root = self.create()
+        self.out.mkdir()
+        library = root / fmt.LIBRARY_FILE
+        data = b"corrupt zip"
+        library.write_bytes(data)
+        manifest = delivery.read_json(root / fmt.MANIFEST_NAME)
+        record = next(item for item in manifest["files"] if item["path"] == fmt.LIBRARY_FILE)
+        record.update(size=len(data), sha256=delivery.sha256(library))
+        fmt._write_json(root / fmt.MANIFEST_NAME, manifest)
+        visible = []
+
+        def observe(jobs, stream):
+            visible.extend(self.out.iterdir())
+            raise ValueError("corrupt zip")
+
+        env = dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(self.out))
+        with patch.dict(os.environ, env), patch.object(tempfile, "tempdir", None), \
+                patch.object(backup.archive, "restore", observe):
+            with self.assertRaisesRegex(backup.BackupError, fmt.LIBRARY_FILE):
+                backup.restore(root, self.out)
+        self.assertEqual(visible, [])
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_unrelated_manifest_filename_does_not_block_destination(self):
+        root = self.create()
+        parent = self.out.parent / "unrelated"
+        parent.mkdir()
+        (parent / fmt.MANIFEST_NAME).write_text("{}", encoding="utf8")
+        target = parent / "restored"
+        backup.restore(root, target)
+        self.assertEqual(backup._git(target / "repo", "rev-parse", "HEAD"),
+                         delivery.read_json(root / fmt.MANIFEST_NAME)["commit"]["head"])
+
     def test_recovery_ignores_external_git_directory(self):
         root = self.create()
         external = self.repo / ".git"
@@ -205,6 +239,47 @@ class BackupRestoreTest(unittest.TestCase):
                 self.assertEqual(set(out.rglob("*")), {keep, nested.parent, nested})
                 self.assertEqual(keep.read_bytes(), b"keep")
                 self.assertEqual(nested.read_bytes(), b"other")
+
+    def test_destination_substitution_does_not_leave_published_copies(self):
+        root = self.create()
+        rename = Path.rename
+        for existed in (True, False):
+            out = self.out / f"substituted-{existed}"
+            if existed:
+                out.mkdir(parents=True)
+            displaced = out.parent / f"displaced-{existed}"
+            keep = out / ".keep"
+            swapped = False
+
+            def substitute(src, dst):
+                nonlocal swapped
+                result = rename(src, dst)
+                if not swapped and ((dst == out and not existed)
+                                    or (dst.parent == out and existed)):
+                    try:
+                        rename(out, displaced)
+                    except PermissionError:
+                        return result
+                    out.mkdir()
+                    keep.write_bytes(b"keep")
+                    swapped = True
+                return result
+
+            failed = False
+            with self.subTest(existed=existed), patch.object(Path, "rename", substitute):
+                try:
+                    backup.restore(root, out)
+                except (backup.BackupError, OSError):
+                    failed = True
+                if swapped:
+                    self.assertTrue(failed)
+                    self.assertEqual(keep.read_bytes(), b"keep")
+                    self.assertFalse(displaced.exists()
+                                     and any(p.is_file() for p in displaced.rglob("*")))
+                else:
+                    self.assertFalse(failed)
+                    self.assertFalse(displaced.exists())
+                    self.assertTrue((out / "library" / "项目库.zip").is_file())
 
     def test_staging_cleanup_failure_rolls_back_publication(self):
         root = self.create()

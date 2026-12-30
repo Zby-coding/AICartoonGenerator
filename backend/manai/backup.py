@@ -317,16 +317,18 @@ def _clone(bundle, repo):
         raise BackupError(f"{fmt.CODE_FILE} 克隆失败: {error}") from error
 
 
-def _verification_temp(root):
+def _verification_temp(root, excluded=()):
     # gettempdir() probes candidates with a file before returning a path.
     source = root.resolve()
     storage = source.parent.parent if source.parent.name.lower() == "versions" else source
+    excluded = tuple(Path(path).resolve() for path in excluded)
     default = Path.home() / "AppData/Local/Temp" if os.name == "nt" else Path("/tmp")
     for candidate in (os.getenv("TMPDIR"), os.getenv("TEMP"), os.getenv("TMP"), default):
         if not candidate:
             continue
         directory = Path(candidate).resolve()
-        if directory.is_relative_to(storage):
+        if (directory.is_relative_to(storage)
+                or any(directory.is_relative_to(path) for path in excluded)):
             continue
         try:
             return TemporaryDirectory(dir=directory)
@@ -335,7 +337,7 @@ def _verification_temp(root):
     raise BackupError("备份存储外没有可用的系统临时目录")
 
 
-def verify(root: Path) -> dict:
+def _verify(root: Path, *, excluded=()) -> dict:
     root = root.absolute()
     try:
         manifest = fmt.validate_version(root)
@@ -354,7 +356,7 @@ def verify(root: Path) -> dict:
     except BackupError as error:
         raise BackupError(f"{fmt.DELIVERY_MANIFEST}: {error}") from error
     _check_environment(root, head)
-    with _verification_temp(root) as temp:
+    with _verification_temp(root, excluded) as temp:
         work = Path(temp)
         jobs = SimpleNamespace(root=work / "jobs", jobs={}, lock=Lock())
         jobs.root.mkdir()
@@ -375,6 +377,10 @@ def verify(root: Path) -> dict:
     return manifest
 
 
+def verify(root: Path) -> dict:
+    return _verify(root)
+
+
 def _check_restored(directory, manifest):
     for record in manifest["files"]:
         _check_file(directory, record["path"], record)
@@ -385,7 +391,10 @@ def _empty_target(out):
     exists = out.exists()
     if fmt._is_reparse(out) or (exists and (not out.is_dir() or any(out.iterdir()))):
         raise BackupError(f"恢复目标必须是不存在的路径或普通空目录 {out}")
-    return exists
+    if not exists:
+        return False, None
+    info = out.lstat()
+    return True, (info.st_dev, info.st_ino)
 
 
 def _restore_tree(path):
@@ -396,7 +405,7 @@ def _restore_tree(path):
     return info.st_dev, info.st_ino, children
 
 
-def _unpublish(path, tree):
+def _unpublish(path, tree, *, remove_self=True):
     # Remove only our copies, without allocating space on a potentially full volume.
     device, inode, children = tree
     try:
@@ -412,48 +421,151 @@ def _unpublish(path, tree):
         return
     for name, child in children.items():
         _unpublish(path / name, child)
-    if not any(path.iterdir()):
+    if remove_self and not any(path.iterdir()):
         path.rmdir()
 
 
+class _DirectoryAnchor:
+    """Keep rollback attached to a directory even when its path is replaced."""
+
+    def __init__(self, path, *, allow_rename=False):
+        path = Path(path).resolve()
+        self._path = path
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateFileW.argtypes = [
+                wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+            ]
+            kernel32.CreateFileW.restype = wintypes.HANDLE
+            kernel32.GetFinalPathNameByHandleW.argtypes = [
+                wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD,
+            ]
+            kernel32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            # Read access plus sharing without DELETE pins an existing destination.
+            handle = kernel32.CreateFileW(
+                str(path), 0x80100000, 7 if allow_rename else 3, None, 3, 0x02000000, None)
+            if handle == ctypes.c_void_p(-1).value:
+                raise OSError(ctypes.get_last_error(), f"无法打开恢复目录 {path}")
+            self._ctypes = ctypes
+            self._kernel32 = kernel32
+            self._handle = handle
+            self._fd = None
+        else:
+            self._handle = None
+            self._fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+
+    def location(self):
+        if self._handle is not None:
+            buffer = self._ctypes.create_unicode_buffer(32768)
+            length = self._kernel32.GetFinalPathNameByHandleW(
+                self._handle, buffer, len(buffer), 0)
+            if length:
+                value = buffer.value
+                if value.startswith("\\\\?\\UNC\\"):
+                    value = "\\\\" + value[8:]
+                elif value.startswith("\\\\?\\"):
+                    value = value[4:]
+                self._path = Path(value)
+        else:
+            for base in ("/proc/self/fd", "/dev/fd"):
+                try:
+                    value = os.readlink(f"{base}/{self._fd}")
+                except OSError:
+                    continue
+                if not value.startswith(("/proc/", "/dev/fd/")):
+                    self._path = Path(value)
+                    break
+        return self._path
+
+    def close(self):
+        if self._handle is not None:
+            self._kernel32.CloseHandle(self._handle)
+            self._handle = None
+        elif self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+
+
+def _unpublish_anchored(anchor, tree, *, remove_self):
+    _unpublish(anchor.location(), tree, remove_self=remove_self)
+
+
+def _backup_version_ancestor(out, source):
+    if out.is_relative_to(source):
+        return source
+    for directory in out.parents:
+        manifest_path = directory / fmt.MANIFEST_NAME
+        if not fmt._present(manifest_path):
+            continue
+        try:
+            manifest = fmt._read_json(manifest_path, fmt.MANIFEST_NAME)
+        except BackupError:
+            continue
+        if (isinstance(manifest, dict) and manifest.get("format") == fmt.FORMAT
+                and manifest.get("version") == directory.name
+                and isinstance(manifest.get("files"), list)
+                and fmt._present(directory / fmt.VERIFICATION_NAME)):
+            return directory
+    return None
+
+
 def restore(root: Path, out: Path) -> Path:
-    manifest = verify(root)
-    existed = _empty_target(out)
+    manifest = _verify(root, excluded=(Path(out).resolve(),))
+    existed, identity = _empty_target(out)
     out = out.resolve()
     storage = root.resolve().parent.parent
     if any(out.is_relative_to(storage / name) for name in (".index.lock", fmt.INDEX_NAME)):
         raise BackupError(f"恢复目标与存储索引或锁冲突 {out}")
-    for directory in (out, *out.parents):
-        if fmt._present(directory / fmt.MANIFEST_NAME):
-            raise BackupError(f"恢复目标不能位于备份版本目录内 {directory}")
+    ancestor = _backup_version_ancestor(out, root.resolve())
+    if ancestor is not None:
+        raise BackupError(f"恢复目标不能位于备份版本目录内 {ancestor}")
     out.parent.mkdir(parents=True, exist_ok=True)
-    with ExitStack() as rollback:
-        with TemporaryDirectory(dir=out.parent) as temp:
-            stage = Path(temp) / "restore"
-            for record in manifest["files"]:
-                name = record["path"]
-                dest = stage / name
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(root / name, dest)
-            _clone(stage / fmt.CODE_FILE, stage / "repo")
-            _recovery_git(stage / "repo", "remote", "set-url", "origin", str(out / fmt.CODE_FILE))
-            _check_restored(stage, manifest)
-            device, inode, children = _restore_tree(stage)
-            if _empty_target(out) != existed:
-                raise BackupError(f"恢复目标已改变 {out}")
-            if existed:
-                info = out.lstat()
-                device, inode = info.st_dev, info.st_ino
-                for name, child in children.items():
-                    target = (stage / name).rename(out / name)
-                    rollback.callback(_unpublish, target, child)
-            else:
-                stage.rename(out)
-                rollback.callback(_unpublish, out, (device, inode, children))
-            _check_restored(out, manifest)
-            if _restore_tree(out) != (device, inode, children):
-                raise BackupError(f"恢复目标已改变 {out}")
-        rollback.pop_all()
+    anchors = ExitStack()
+    try:
+        with ExitStack() as rollback:
+            with TemporaryDirectory(dir=out.parent) as temp:
+                stage = Path(temp) / "restore"
+                for record in manifest["files"]:
+                    name = record["path"]
+                    dest = stage / name
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(root / name, dest)
+                _clone(stage / fmt.CODE_FILE, stage / "repo")
+                _recovery_git(stage / "repo", "remote", "set-url", "origin", str(out / fmt.CODE_FILE))
+                _check_restored(stage, manifest)
+                stage_device, stage_inode, children = _restore_tree(stage)
+                if _empty_target(out) != (existed, identity):
+                    raise BackupError(f"恢复目标已改变 {out}")
+                if existed:
+                    target = _DirectoryAnchor(out)
+                    anchors.callback(target.close)
+                    if (target.location() != out
+                            or _restore_tree(out) != (identity[0], identity[1], {})):
+                        raise BackupError(f"恢复目标已改变 {out}")
+                    rollback.callback(_unpublish_anchored, target,
+                                      (identity[0], identity[1], children), remove_self=False)
+                    for name in children:
+                        (stage / name).rename(out / name)
+                else:
+                    target = _DirectoryAnchor(stage, allow_rename=True)
+                    anchors.callback(target.close)
+                    stage.rename(out)
+                    rollback.callback(_unpublish_anchored, target,
+                                      (stage_device, stage_inode, children), remove_self=True)
+                _check_restored(out, manifest)
+                expected = ((identity[0], identity[1], children) if existed
+                            else (stage_device, stage_inode, children))
+                if _restore_tree(out) != expected:
+                    raise BackupError(f"恢复目标已改变 {out}")
+            rollback.pop_all()
+    finally:
+        anchors.close()
     return out
 
 
