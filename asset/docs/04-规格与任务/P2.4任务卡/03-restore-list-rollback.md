@@ -155,3 +155,13 @@ Blocking findings:
 ### 偏差、风险与边界
 
 - 无范围偏差或待决问题。失败时可能重新读取并校验清单载荷以定位错误。磁盘满通过模拟持续分配失败覆盖，回退仍要求系统允许删除本次副本，无法处理进程强制终止。仅测试临时样本，未触碰真实备份、项目库或模型，未合并。
+
+## Review — Claude Code (round 3)
+
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+1. **§2 — Verification can write inside the source version.** `backend/manai/backup.py:338-355` uses `TemporaryDirectory()` without checking its location. Python honors `TMPDIR`, `TEMP`, and `TMP`. When one points inside the source version, verification creates temporary files there, violating the explicit read-only requirement. Ensure temporary work stays outside the source version and backup storage. Add regression coverage for redirected temporary directories.
+
+2. **§3 — Staging cleanup failure bypasses rollback.** `backend/manai/backup.py:411-438` calls `rollback.pop_all()` before the enclosing `TemporaryDirectory` exits. If staging cleanup raises an exception, restore reports failure while leaving published contents in the originally empty destination. Keep rollback active through successful staging cleanup and add a regression test simulating cleanup failure.
