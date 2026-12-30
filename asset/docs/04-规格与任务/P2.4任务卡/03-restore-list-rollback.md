@@ -68,3 +68,30 @@
 - [ ] 提交前自验工单格式：Codex 只能在 `## Comments` 下追加 `## Implementation Report`（后续轮次也只能追加新的 `## Implementation Report` 二级标题，不得新增其他二级标题、不得改写已有正文，且不得出现 `Verdict:` 行）。报告必须包含分支、提交、变更文件、执行命令与精确结果（含「检查记录」或「测试结果」字样）、偏差/风险/边界说明。提交后工作树必须干净。
 
 ## Comments
+
+## Implementation Report
+
+- 分支 `codex/p24/03-restore-list-rollback`，基线 `2ac37f125fc284de93bf3f7f95772978a73e6760`，实现提交 `b51efdeab2e9aecd8b72a6fcee8413a500c0dad3`。本报告单独提交。
+- 变更文件为 `backend/manai/__main__.py`、`backend/manai/backup.py`、`frontend/tests/test_p24_backup_restore.py` 和 `asset/docs/04-规格与任务/P2.4任务卡/03-restore-list-rollback.md`（仅追加报告）。
+- 新增 verify、restore、list。独立复核交付包、环境图片、ZIP 与代码包，恢复在同级暂存目录和落位后分别核对载荷与完整 HEAD。上一成功版本使用同一恢复入口。列表只读索引。未改 create、格式、晋升或指针规则。
+
+### 检查记录
+
+在 `frontend/` 执行以下命令。
+
+- `python -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py"` 实现前 5 项耗时 11.681s，2 failures、3 errors。实现后首次 5 项耗时 20.608s，OK。随后补充锁路径、Windows 联接与落位后失败回退断言，随全套运行均通过。
+- `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"` 退出 1，51 项耗时 83.153s，48 通过、0 failures、3 errors。新增 5 项全部通过。既有 `test_p24_backup_create.py` 的 `test_existing_version_permissions_are_revalidated`、`test_nested_version_directories_are_revalidated`、`test_permissions` 在 `icacls <临时目录> /grant *S-1-1-0:(OI)(CI)R` 返回 4294967295 时抛出 CalledProcessError，未到达权限断言。
+- `npm run test:p23` 退出 0，15 项耗时 7.114s，OK。
+- `npm run check` 退出 0，TypeScript 无诊断。`npm run check:docs` 退出 0，6 份文档、18 个脚本通过。
+
+在 `backend/` 使用临时 Git 仓库和小样本执行以下检查。
+
+- `python -B -m manai backup verify <版本目录>`、`python -B -m manai backup restore <版本目录> --out <新目录>`、`python -B -m manai backup list --storage <存储目录>` 均退出 0，版本为 `20261230T040657Z-74dada5ef29f44e7b71ad67b9d880b44`，previous 为 null，未生成 .index.lock。重复恢复到同一非空目标退出 1，提示目标必须不存在或为空。改写 anime.png 一个字节后 verify 退出 1，提示 `frontend/art/anime.png 摘要不一致`。两项失败的标准输出均为空。
+- `python -B -m manai backup <verify|restore|list> --help` 分别退出 0，三条命令省略必填参数均退出 2。
+- 单独诊断中，系统 `icacls.exe /?` 和只读 `icacls.exe .` 均退出 -1，无输出。补充执行 `python -B -X utf8 -` 临时脚本，用 PowerShell Get-Acl、AddAccessRule、Set-Acl 在临时存储根、版本目录和 library 子目录分别授予并核实相同的 Everyone 可继承读取权限。三次 create 均按预期拒绝并点名目录，首次未创建 versions，后两次索引未变且源版本复验通过。脚本退出 0，输出 `3 ACL cases passed`。未替换系统工具或修改旧测试。
+- 仓库根目录 `git diff --cached --check` 退出 0。实现提交的 pre-commit 类型检查和文档检查均通过。
+
+### 偏差、风险与开放问题
+
+- P2.4 原命令未达到全绿要求。补充 ACL 检查独立通过，仍需在 icacls 正常的 Windows 环境复跑原套件。系统工具退出原因未确定，无产品决策问题。
+- 仅验证临时样本和可捕获异常下的回退。已有空目录逐项落位期间若进程被强制终止，无法执行异常清理。未触碰真实备份、项目库、模型或 GPU。按卡片范围未运行 test:p22、build、test:p24 或真实九项目验收。未合并。
