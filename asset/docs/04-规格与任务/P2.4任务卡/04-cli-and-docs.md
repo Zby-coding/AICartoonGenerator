@@ -34,3 +34,13 @@
 - `npm run test:p23` 15 项通过；`npm run test:p22` 68 项工作流、11 项媒体与浏览器冒烟通过。两种画幅均 240 帧、字幕边界偏差 0 帧。`npm run check:docs`（7 份文档、19 个脚本）、`npm run check`、`npm run build`、提交钩子与 `git diff --cached --check` 均通过。
 - 仓库根目录：`python -B -X utf8 -m unittest discover -s verify` 57 项、`node --experimental-strip-types --test verify/motion.test.mjs` 7 项均通过。
 - 偏差与风险：无范围偏差或待决问题。文档解析按手册单行命令、路径变量写法检查；真实九项目、E 盘及全新浏览器导入留给 05，不以临时样本代替。
+
+## Review — Claude Code (round 1)
+
+Reviewed commit: 80c5596b0a2cee79890401accc9e7420441867f8
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+- **Spec 未通过，合并前必须修复。** `P2.4-BACKUP.md:3` 的行内 `python -m manai backup --help` 被 `frontend/tools/check-docs.mjs:36` 漏扫。已独立复现，6 条 Python 命令仅覆盖 5 条，内存替换为 `--hepl` 后文档检查仍通过，实际 CLI 退出码为 2。违反工单 `04-cli-and-docs.md:16` 和 ADR-0001。
+- 将该帮助命令移至首个现有 PowerShell 代码块，独立成行。在 `frontend/tests/test_p24_docs.py` 的 `test_guide_workflow` 中断言该完整命令行存在。无需修改扫描器或引入 Markdown 解析器。重跑 `check:docs`、`test:p24`，确认错误拼写能被拦截，提交修复及复验记录后重审。
