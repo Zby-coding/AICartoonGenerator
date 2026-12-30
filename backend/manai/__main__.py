@@ -12,8 +12,15 @@ from .metrics import read_mib
 from .pipeline import execute, new_run, plan
 
 
+class CommandParser(argparse.ArgumentParser):
+    def error(self, message):
+        if sys.argv[1:2] == ["backup"]:
+            message = f"备份参数错误，请用 python -m manai backup --help 核对子命令和必填参数：{message}"
+        super().error(message)
+
+
 def cli():
-    parser = argparse.ArgumentParser(description="漫AI · 本地单镜生成验证")
+    parser = CommandParser(description="漫AI · 本地单镜生成验证")
     commands = parser.add_subparsers(dest="command", required=True)
     offline = commands.add_parser("plan", help="离线导出提示词和三份 API 工作流")
     check = commands.add_parser("check", help="检查编码器、显存采样、节点和模型")
@@ -32,12 +39,12 @@ def cli():
     create.add_argument("--delivery", type=Path, required=True, help="交付包目录")
     create.add_argument("--storage", type=Path, required=True, help="仓库外的独立存储目录")
     verify = backup_sub.add_parser("verify", help="校验完整备份")
-    verify.add_argument("version", type=Path)
+    verify.add_argument("version", type=Path, help="成功版本目录")
     restore = backup_sub.add_parser("restore", help="隔离恢复完整备份")
-    restore.add_argument("version", type=Path)
-    restore.add_argument("--out", type=Path, required=True)
+    restore.add_argument("version", type=Path, help="要恢复的成功版本目录")
+    restore.add_argument("--out", type=Path, required=True, help="新目录或已有的空目录")
     listing = backup_sub.add_parser("list", help="列出成功版本")
-    listing.add_argument("--storage", type=Path, required=True)
+    listing.add_argument("--storage", type=Path, required=True, help="仓库外的独立存储目录")
     delivery = commands.add_parser("delivery", help="打包对照页、评分与引用素材，生成交付清单")
     delivery_sub = delivery.add_subparsers(dest="delivery_command", required=True)
     pack = delivery_sub.add_parser("package", help="生成可离线迁移的交付包")
