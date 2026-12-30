@@ -165,3 +165,22 @@ Blocking findings:
 1. **§2 — Verification can write inside the source version.** `backend/manai/backup.py:338-355` uses `TemporaryDirectory()` without checking its location. Python honors `TMPDIR`, `TEMP`, and `TMP`. When one points inside the source version, verification creates temporary files there, violating the explicit read-only requirement. Ensure temporary work stays outside the source version and backup storage. Add regression coverage for redirected temporary directories.
 
 2. **§3 — Staging cleanup failure bypasses rollback.** `backend/manai/backup.py:411-438` calls `rollback.pop_all()` before the enclosing `TemporaryDirectory` exits. If staging cleanup raises an exception, restore reports failure while leaving published contents in the originally empty destination. Keep rollback active through successful staging cleanup and add a regression test simulating cleanup failure.
+
+## Implementation Report
+
+- 分支 `codex/p24/03-restore-list-rollback`，复审起点 `20a3f7b08c4a22df461ae562b0567727c6f9d5f0`，修复提交 `d8a9a265fbde6897f75d014375f6274d5536c095`。本报告单独提交。
+- 变更文件为 `backend/manai/backup.py`、`frontend/tests/test_p24_backup_restore.py` 和 `asset/docs/04-规格与任务/P2.4任务卡/03-restore-list-rollback.md`（仅追加报告）。
+- 校验先解析临时目录候选路径，排除源版本和独立存储后才尝试创建目录，避免 Python 自动选址时的试写。恢复相关 Git 子进程的临时目录指向各自工作目录。恢复在同级暂存目录清理成功后才解除回退。
+
+### 检查记录
+
+- 在 `frontend/` 执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py" -k redirected_temp -k staging_cleanup`。修复前 2 项耗时 6.213s，3 failures，复现源版本子目录和存储根目录试写、暂存清理异常后目标残留 6 项。修复后 2 项耗时 6.152s，OK。
+- 系统路径 `icacls.exe /?` 退出 -1。将原装 python.exe、python310.dll 和 System32 的 icacls.exe 复制到同一临时目录，逐一核对 SHA-256，icacls.exe 原件与副本均为 `CB9E55D4C02F4E55100724D2DA9A1267F49E196BD39FCDF36CEC6EA6314FAD2A`。仅在测试进程将该目录置于 PATH 首位并设置 PYTHONHOME 为原安装目录，确认 Python 和 icacls 均从临时目录解析。结束后已核实临时目录不存在。
+- 在 `frontend/` 原样执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`，退出 0，56 项全部通过，耗时 94.935s，0 failures、0 errors、0 skipped。
+- 在 `frontend/` 执行 `npm run test:p23`，退出 0，15 项全部通过，耗时 4.781s。`npm run check` 退出 0，TypeScript 无诊断。`npm run check:docs` 退出 0，6 份文档、18 个脚本通过。
+- 在 `backend/` 对临时样本执行 `python -B -m manai backup verify <版本目录>`、`python -B -m manai backup restore <版本目录> --out <新目录>`、`python -B -m manai backup list --storage <存储目录>` 均退出 0，current 为 `20261230T043057Z-8e14fe30672f4e3a9c3da42fcfa53f7f`，previous 为 null。重复恢复到非空目录退出 1，存储快照不变。改写一字节后 verify 退出 1，报告 `backup-manifest.json: frontend/art/anime.png 摘要不一致`。两次失败均无标准输出，未生成 .index.lock。
+- 仓库根目录 `git diff --cached --check` 退出 0，修复提交的 pre-commit 类型和文档检查通过。
+
+### 偏差、风险与边界
+
+- 无范围偏差或待决问题。若没有可用的存储外临时目录，校验会报错退出。清理故障由测试模拟，回退仍依赖操作系统允许删除本次恢复的副本。仅使用临时样本，未触碰真实备份、项目库或模型，未合并。
