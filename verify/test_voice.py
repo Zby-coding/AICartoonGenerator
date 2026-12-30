@@ -2,6 +2,7 @@ import asyncio
 from http.client import HTTPConnection
 import json
 import math
+import os
 import struct
 import tempfile
 import threading
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 
 import numpy as np
 from PIL import Image
+from unittest.mock import patch
 
 from backend.manai.local_images import Conflict, ImageQueue
 from backend.manai.local_server import create_server
@@ -287,6 +289,18 @@ class VoiceTests(unittest.TestCase):
             id=request["id"], kind="board", request=request, status="success")
         with self.assertRaises(Conflict):
             jobs.submit(request, voice=True)
+
+    def test_switching_model_path_creates_a_new_voice_request(self):
+        voice = {"mode": "preset", "speaker": "Serena"}
+        with patch.dict(os.environ, {"MANAI_TTS_CUSTOM_MODEL": str(self.root / "0.6b")}):
+            first = normalize_request({"text": "你好", "voice": voice}, self.root)
+        with patch.dict(os.environ, {"MANAI_TTS_CUSTOM_MODEL": str(self.root / "1.7b")}):
+            second = normalize_request({"text": "你好", "voice": voice}, self.root)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertNotEqual(first["model"], second["model"])
+        with self.assertRaises(ValueError):
+            normalize_request({"text": "你好", "voice": voice,
+                               "model": str(self.root / "spoofed")}, self.root)
 
 
 class VoiceHttpTests(unittest.TestCase):

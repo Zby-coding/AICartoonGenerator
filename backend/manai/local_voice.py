@@ -66,20 +66,31 @@ def normalize_choice(choice, root):
     raise ValueError("请选择预设音色或上传参考音频")
 
 
-def _digest(text, voice):
-    payload = json.dumps({"text": text, "voice": voice}, ensure_ascii=False, sort_keys=True)
+def model_paths():
+    return {
+        "custom": Path(os.getenv("MANAI_TTS_CUSTOM_MODEL", BASE / "models/qwen3-tts-0.6b-customvoice")).resolve(),
+        "base": Path(os.getenv("MANAI_TTS_BASE_MODEL", BASE / "models/qwen3-tts-0.6b-base")).resolve(),
+    }
+
+
+def _digest(text, voice, model):
+    payload = json.dumps({"text": text, "voice": voice, "model": model},
+                         ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
 def normalize_request(request, root):
-    if not isinstance(request, dict) or request.keys() - {"id", "text", "voice"}:
+    if not isinstance(request, dict) or request.keys() - {"id", "text", "voice", "model"}:
         raise ValueError("请检查配音请求")
     text = _text(request.get("text"), "台词", 2000)
     voice = normalize_choice(request.get("voice"), root)
-    key = request.get("id") or _digest(text, voice)
+    model = str(model_paths()["base" if voice["mode"] == "clone" else "custom"])
+    if "model" in request and request["model"] != model:
+        raise ValueError("配音模型路径已变更，请重新提交")
+    key = request.get("id") or _digest(text, voice, model)
     if not isinstance(key, str) or not KEY.fullmatch(key):
         raise ValueError("配音任务编号无效")
-    return {"id": key, "text": text, "voice": voice}
+    return {"id": key, "text": text, "voice": voice, "model": model}
 
 
 def audio_duration(path):
@@ -198,10 +209,7 @@ class VoiceEngine:
         comfy = comfy or os.getenv("MANAI_COMFYUI")
         self.comfy = Path(comfy).resolve() if comfy else None
         self.models = {}
-        self.paths = {
-            "custom": Path(os.getenv("MANAI_TTS_CUSTOM_MODEL", BASE / "models/qwen3-tts-0.6b-customvoice")),
-            "base": Path(os.getenv("MANAI_TTS_BASE_MODEL", BASE / "models/qwen3-tts-0.6b-base")),
-        }
+        self.paths = model_paths()
         self.lock = threading.Lock()
 
     def _load(self, kind):
@@ -238,7 +246,7 @@ class VoiceEngine:
         payload = {
             "text": request["text"],
             "voice": request["voice"],
-            "models": {key: str(value) for key, value in self.paths.items()},
+            "model": request["model"],
         }
         data = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         return hashlib.sha256(data.encode("utf-8")).hexdigest()
@@ -247,12 +255,14 @@ class VoiceEngine:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         request = job["request"]
-        cache = self.root / "tts-cache" / self._cache_key(request) / "result.wav"
-        target = directory / "result.wav"
-        if cache.is_file() and cache.stat().st_size > 44:
-            shutil.copyfile(cache, target)
-            return target
         kind = "base" if request["voice"]["mode"] == "clone" else "custom"
+        target = directory / "result.wav"
+        cache = None
+        if request["model"] == str(self.paths[kind]):
+            cache = self.root / "tts-cache" / self._cache_key(request) / "result.wav"
+            if cache.is_file() and cache.stat().st_size > 44:
+                shutil.copyfile(cache, target)
+                return target
         if progress(phase="加载配音模型"):
             return None
         model = self._load(kind)
@@ -283,9 +293,10 @@ class VoiceEngine:
             except ImportError as exc:
                 raise VoiceUnavailable("缺少 soundfile，请在后端 Python 环境安装 soundfile") from exc
             partial.replace(target)
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(target, cache.with_suffix(".partial"))
-            cache.with_suffix(".partial").replace(cache)
+            if cache is not None:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(target, cache.with_suffix(".partial"))
+                cache.with_suffix(".partial").replace(cache)
             return target
         except Exception:
             partial.unlink(missing_ok=True)
