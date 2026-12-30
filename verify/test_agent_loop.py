@@ -113,6 +113,9 @@ $env:AGENT_TEST_EVIDENCE
         if ($count -eq 2 -and $env:AGENT_TEST_INCOMPLETE_REWORK) {
             $report = $report.Replace($env:AGENT_TEST_EVIDENCE, '')
         }
+        if ($env:AGENT_TEST_EVIDENCE_BEFORE_REPORT) {
+            $report = $env:AGENT_TEST_EVIDENCE + "`n" + $report.Replace($env:AGENT_TEST_EVIDENCE, '')
+        }
         if ($env:AGENT_TEST_CHECK_RECORD_REPORT -eq '1') {
             $report = $report.Replace(
                 '- Commands run: agent-loop unittest',
@@ -120,7 +123,8 @@ $env:AGENT_TEST_EVIDENCE
             )
         }
     }
-    $encoding = New-Object System.Text.UTF8Encoding($false)
+    $encoding = New-Object System.Text.UTF8Encoding([bool]$env:AGENT_TEST_BOM)
+    if ($env:AGENT_TEST_BOM) { $ticketText = $ticketText -replace "\r?\n", "`r`n" }
     [IO.File]::WriteAllText($ticket, $ticketText + $report, $encoding)
     & git add widget.txt
     & git add -- $ticketRelative
@@ -373,7 +377,10 @@ exit 0
         source = self.repo / ".scratch/demo/issues/01-add-widget.md"
         for index, line in enumerate(EVIDENCE.splitlines()):
             field = line.split(":")[0]
-            for case, replacement in enumerate(("", field + ":   ", field + ": N/A", field + "：不适用。")):
+            invalid = ["", field + ":   ", field + ": N/A", field + "：不适用。"]
+            if field == "- Media":
+                invalid.extend(["- Media: 不适用（N/A）", "- Media: N / A"])
+            for case, replacement in enumerate(invalid):
                 with self.subTest(field=field, replacement=replacement):
                     ticket = source.with_name(f"0{index + 2}-case-{case}.md")
                     shutil.copyfile(source, ticket)
@@ -393,15 +400,41 @@ exit 0
         self.assertIn("Minimality", result.stderr)
         self.assertEqual((self.state / "claude-count.txt").read_text("utf8"), "1")
 
-    def test_review_commit_cannot_include_unreviewed_changes(self):
+    def test_evidence_before_the_report_does_not_count(self):
+        result = self.run_loop(extra_env={"AGENT_TEST_EVIDENCE_BEFORE_REPORT": "1"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.state / "claude-count.txt").exists())
+
+    def test_only_one_report_per_round(self):
+        result = self.run_loop(extra_env={"AGENT_TEST_EVIDENCE": EVIDENCE + "\n## Implementation Report\n"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.state / "claude-count.txt").exists())
+
+    def test_review_preserves_ticket_bytes(self):
+        result = self.run_loop(extra_env={"AGENT_TEST_BOM": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        worktree = self.root / "repo-worktrees/codex-demo-01-add-widget"
+        ticket = ".scratch/demo/issues/01-add-widget.md"
+        reviewed = subprocess.check_output(["git", "show", f"HEAD^:{ticket}"], cwd=worktree)
+        self.assertTrue(reviewed.startswith(b"\xef\xbb\xbf# Add widget\r\n"))
+        self.assertTrue((worktree / ticket).read_bytes().startswith(reviewed))
+
+    def assert_review_hook_rejected(self, change):
         hook = self.repo / ".git/hooks/pre-commit"
         hook.write_text(
             "#!/bin/sh\nif grep -q '^Verdict: APPROVED' \"$AGENT_TEST_TICKET\"; then\n"
-            "  echo extra >> widget.txt; git add widget.txt\nfi\n", "utf8"
+            f"  {change}\nfi\n", "utf8"
         )
         result = self.run_loop()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("review record", result.stderr.lower())
+
+    def test_review_commit_cannot_include_unreviewed_changes(self):
+        self.assert_review_hook_rejected("echo extra >> widget.txt; git add widget.txt")
+
+    def test_review_commit_cannot_change_ticket_mode(self):
+        self.run_command("git", "config", "core.filemode", "false")
+        self.assert_review_hook_rejected('git update-index --chmod=+x "$AGENT_TEST_TICKET"')
 
     def test_codex_uses_explicit_full_access_for_implementation_and_rework(self):
         result = self.run_loop("CHANGES_REQUESTED,APPROVED")

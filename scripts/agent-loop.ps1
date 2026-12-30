@@ -206,16 +206,13 @@ function Assert-ImplementationReport {
     if ($previous -notmatch '(?m)^##\s+Comments\s*$' -and $added -notmatch '(?m)^##\s+Comments\s*$') {
         throw 'Codex must append the Implementation Report under the ticket Comments section'
     }
-    if ($added -notmatch '(?m)^##\s+Implementation Report\b') {
-        throw 'Codex did not append an Implementation Report heading'
+    $sections = $added -split '(?m)^##[ \t]+Implementation Report\b.*$'
+    if ($sections.Count -ne 2 -or $sections[0] -notmatch '^\s*(?:##[ \t]+Comments\s*)?$' -or
+        $sections[1] -match '(?m)^##[ \t]+') {
+        throw 'Codex must append exactly one Implementation Report under Comments'
     }
-    foreach ($heading in [regex]::Matches($added, '(?m)^##\s+(.+?)\s*$')) {
-        $title = $heading.Groups[1].Value
-        if ($title -notmatch '^(?:Comments|Implementation Report\b.*)$') {
-            throw "Codex may only append report sections under Comments, found: $title"
-        }
-    }
-    if ($added -match '(?m)^\s*Verdict:') {
+    $report = $sections[1]
+    if ($report -match '(?m)^\s*Verdict:') {
         throw 'Codex cannot append or replace a Claude review verdict'
     }
 
@@ -227,14 +224,14 @@ function Assert-ImplementationReport {
         risks = '(?i)(?:deviations?|risks?|open questions?|偏差|风险|待决|未决|边界)'
     }
     foreach ($entry in $requirements.GetEnumerator()) {
-        if ($added -notmatch $entry.Value) {
+        if ($report -notmatch $entry.Value) {
             throw "Implementation Report is missing required evidence: $($entry.Key)"
         }
     }
     foreach ($field in 'Minimality|最小实现', 'Documentation|文档', 'Media|音视频') {
-        $lines = [regex]::Matches($added, "(?im)^[ \t]*-[ \t]+(?:$field)[ \t]*[:：](.*)$")
+        $lines = [regex]::Matches($report, "(?im)^[ \t]*-[ \t]+(?:$field)[ \t]*[:：](.*)$")
         if ($lines.Count -ne 1 -or
-            ($lines[0].Groups[1].Value -replace '^\W*(?:N/?A\b|not applicable\b|none\b|不适用|无\b)') -notmatch '[\p{L}\p{N}]') {
+            ($lines[0].Groups[1].Value -replace '不适用|无\b|\b(?:N[ ./]*A|not\s+applicable|none)\b') -notmatch '[\p{L}\p{N}]') {
             throw "Implementation Report requires one nonempty $field line; explain any N/A"
         }
     }
@@ -313,20 +310,12 @@ function Add-ReviewComment {
         [string]$BlockingFindings
     )
 
-    $text = ConvertTo-NormalizedText -Text ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8))
-    if ($text -notmatch '(?m)^##\s+Comments\s*$') {
-        $text += "`n## Comments`n"
-    }
-    if (-not $text.EndsWith("`n")) {
-        $text += "`n"
-    }
     $displayVerdict = $Verdict.Replace('_', ' ')
-    $text += "`n## Review — Claude Code (round $Round)`n`nReviewed commit: $ReviewedCommit`nVerdict: $displayVerdict`n"
+    $text = "`n`n## Review — Claude Code (round $Round)`n`nReviewed commit: $ReviewedCommit`nVerdict: $displayVerdict`n"
     if ($Verdict -ne 'APPROVED') {
         $text += "`nBlocking findings:`n`n$BlockingFindings`n"
     }
-    Write-Utf8 -Path $Path -Text $text
-    return $text
+    [IO.File]::AppendAllText($Path, $text)
 }
 
 $lockStream = $null
@@ -599,30 +588,27 @@ Claude review:
         Assert-BaseUnchanged -Repo $repoRoot -Ref $BaseRef -ExpectedCommit $baseCommit
 
         $result.reviewed_commit = $headCommit
-        $expectedTicket = Add-ReviewComment `
+        Add-ReviewComment `
             -Path $ticketPath `
             -Round $round `
             -ReviewedCommit $headCommit `
             -Verdict $verdict `
             -BlockingFindings $blockingFindings
         $null = Invoke-Git -Arguments @('-C', $worktreePath, 'add', '--', $relativeTicket)
+        $expectedTree = (Invoke-Git -Arguments @('-C', $worktreePath, 'write-tree')).Text
         $null = Invoke-Git -Arguments @(
             '-C', $worktreePath, 'commit', '-m', "docs: record Claude review round $round"
         )
         $reviewCommit = (Invoke-Git -Arguments @('-C', $worktreePath, 'rev-parse', 'HEAD')).Text.Trim()
         Assert-WorktreeState -Path $worktreePath -ExpectedBranch $branch -Actor 'Review recorder'
         Assert-BaseUnchanged -Repo $repoRoot -Ref $BaseRef -ExpectedCommit $baseCommit
-        $parents = (Invoke-Git -Arguments @('-C', $worktreePath, 'show', '-s', '--format=%P', $reviewCommit)).Text
-        $otherChanges = Invoke-Git -Arguments @(
-            '-C', $worktreePath, 'diff', '--quiet', $headCommit, $reviewCommit, '--', '.', ":(exclude,literal)$relativeTicket"
-        ) -AllowFailure
-        $previousTicketContent = [IO.File]::ReadAllText($ticketPath, [Text.Encoding]::UTF8)
-        if ($parents -ne $headCommit -or $otherChanges.ExitCode -ne 0 -or
-            (ConvertTo-NormalizedText $previousTicketContent) -cne $expectedTicket) {
+        $parentAndTree = (Invoke-Git -Arguments @('-C', $worktreePath, 'show', '-s', '--format=%P %T', $reviewCommit)).Text
+        if ($parentAndTree -ne "$headCommit $expectedTree") {
             throw 'The handoff commit must only append the Claude review record'
         }
         $result.head_commit = $reviewCommit
         $previousHead = $reviewCommit
+        $previousTicketContent = [IO.File]::ReadAllText($ticketPath, [Text.Encoding]::UTF8)
 
         if ($verdict -eq 'APPROVED') {
             $approved = $true
