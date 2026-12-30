@@ -120,8 +120,8 @@ def _version_directories(root):
     return found
 
 
-def _git(root, *args):
-    result = subprocess.run(["git", *args], cwd=root, capture_output=True,
+def _git(root, *args, env=None):
+    result = subprocess.run(["git", *args], cwd=root, env=env, capture_output=True,
                             text=True, encoding="utf8", errors="replace")
     if result.returncode:
         raise BackupError(f"git {args[0]} 失败 {root}: {result.stderr.strip()}")
@@ -294,10 +294,15 @@ def _check_environment(root, head):
         raise BackupError(f"{label} 缺少图片 {min(remaining)}")
 
 
+def _recovery_git(root, *args):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    return _git(root, *args, env=env)
+
+
 def _check_head(repo, head):
     try:
-        actual = _git(repo, "rev-parse", "--verify", "HEAD")
-        expected = _git(repo, "rev-parse", "--verify", f"{head}^{{commit}}")
+        actual = _recovery_git(repo, "rev-parse", "--verify", "HEAD")
+        expected = _recovery_git(repo, "rev-parse", "--verify", f"{head}^{{commit}}")
     except BackupError as error:
         raise BackupError(f"{fmt.CODE_FILE} 无法解析提交 {head}: {error}") from error
     if len(actual) != 40 or actual != expected or not expected.startswith(head.lower()):
@@ -306,14 +311,24 @@ def _check_head(repo, head):
 
 def _clone(bundle, repo):
     try:
-        _git(repo.parent, "clone", "--quiet", str(bundle), str(repo))
+        _recovery_git(repo.parent, "clone", "--quiet", str(bundle), str(repo))
     except BackupError as error:
         raise BackupError(f"{fmt.CODE_FILE} 克隆失败: {error}") from error
 
 
 def verify(root: Path) -> dict:
     root = root.absolute()
-    manifest = fmt.validate_version(root)
+    try:
+        manifest = fmt.validate_version(root)
+    except BackupError as error:
+        # Only retrace validation on failure to identify which metadata file failed.
+        try:
+            manifest = fmt.read_manifest(root)
+        except BackupError:
+            raise BackupError(f"{fmt.MANIFEST_NAME}: {error}") from error
+        name = (fmt.VERIFICATION_NAME if root.name == manifest["version"] and not manifest["commit"]["dirty"]
+                else fmt.MANIFEST_NAME)
+        raise BackupError(f"{name}: {error}") from error
     head = manifest["commit"]["head"]
     try:
         _check_delivery(root / fmt.DELIVERY_DIR, verify_hashes=True)
@@ -331,9 +346,9 @@ def verify(root: Path) -> dict:
             raise BackupError(f"{fmt.LIBRARY_FILE} 恢复失败: {error}") from error
         bundle = root / fmt.CODE_FILE
         # Verify prerequisites against an empty repository, independent of the caller's Git history.
-        _git(work, "init", "--quiet", "--bare")
+        _recovery_git(work, "init", "--quiet", "--bare")
         try:
-            _git(work, "bundle", "verify", str(bundle))
+            _recovery_git(work, "bundle", "verify", str(bundle))
         except BackupError as error:
             raise BackupError(f"{fmt.CODE_FILE} 校验失败: {error}") from error
         _clone(bundle, work / "repo")
@@ -362,8 +377,8 @@ def _restore_tree(path):
     return info.st_dev, info.st_ino, children
 
 
-def _unpublish(path, stage, tree):
-    # Move only staged files back; concurrent additions must stay in place.
+def _unpublish(path, tree):
+    # Remove only our copies, without allocating space on a potentially full volume.
     device, inode, children = tree
     try:
         info = path.lstat()
@@ -372,11 +387,12 @@ def _unpublish(path, stage, tree):
     if (info.st_dev, info.st_ino) != (device, inode):
         return
     if children is None:
-        path.rename(stage)
+        if os.name == "nt" and stat.S_ISREG(info.st_mode) and not info.st_mode & stat.S_IWRITE:
+            path.chmod(stat.S_IWRITE)
+        path.unlink()
         return
-    stage.mkdir()
     for name, child in children.items():
-        _unpublish(path / name, stage / name, child)
+        _unpublish(path / name, child)
     if not any(path.iterdir()):
         path.rmdir()
 
@@ -400,7 +416,7 @@ def restore(root: Path, out: Path) -> Path:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / name, dest)
         _clone(stage / fmt.CODE_FILE, stage / "repo")
-        _git(stage / "repo", "remote", "set-url", "origin", str(out / fmt.CODE_FILE))
+        _recovery_git(stage / "repo", "remote", "set-url", "origin", str(out / fmt.CODE_FILE))
         _check_restored(stage, manifest)
         device, inode, children = _restore_tree(stage)
         if _empty_target(out) != existed:
@@ -411,10 +427,10 @@ def restore(root: Path, out: Path) -> Path:
                 device, inode = info.st_dev, info.st_ino
                 for name, child in children.items():
                     target = (stage / name).rename(out / name)
-                    rollback.callback(_unpublish, target, stage / name, child)
+                    rollback.callback(_unpublish, target, child)
             else:
                 stage.rename(out)
-                rollback.callback(_unpublish, out, stage, (device, inode, children))
+                rollback.callback(_unpublish, out, (device, inode, children))
             _check_restored(out, manifest)
             if _restore_tree(out) != (device, inode, children):
                 raise BackupError(f"恢复目标已改变 {out}")

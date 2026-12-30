@@ -1,5 +1,6 @@
 """Exercise isolated recovery and the read-only success-version view."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -18,6 +19,7 @@ class BackupRestoreTest(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         self.create = fixture.create
+        self.repo = fixture.repo
         self.store = fixture.store
         self.out = self.store.parent / "out"
         self.lock = self.store / ".index.lock"
@@ -109,6 +111,33 @@ class BackupRestoreTest(unittest.TestCase):
             backup.restore(root, empty / "missing")
         self.assertEqual(list(empty.iterdir()), [])
 
+    def test_recovery_ignores_external_git_directory(self):
+        root = self.create()
+        external = self.repo / ".git"
+        before = {p: p.read_bytes() for p in external.rglob("*") if p.is_file()}
+        with patch.dict(os.environ, GIT_DIR=str(external)):
+            backup.verify(root)
+            backup.restore(root, self.out)
+        self.assertEqual(before, {p: p.read_bytes() for p in external.rglob("*") if p.is_file()})
+        self.assertEqual(backup._git(self.out / "repo", "remote", "get-url", "origin"),
+                         str(self.out / fmt.CODE_FILE))
+
+    def test_metadata_errors_identify_file_and_reason(self):
+        root = self.create()
+        for name, reason in [(fmt.MANIFEST_NAME, "成功版本不能来自有改动的工作树"),
+                             (fmt.VERIFICATION_NAME, "验证时间 不是有效 ISO 8601 时间")]:
+            path = root / name
+            original = path.read_bytes()
+            data = delivery.read_json(path)
+            if name == fmt.MANIFEST_NAME:
+                data["commit"]["dirty"] = True
+            else:
+                data["verified_at"] = "invalid"
+            fmt._write_json(path, data)
+            with self.subTest(name), self.assertRaisesRegex(backup.BackupError, f"{name}.*{reason}"):
+                backup.verify(root)
+            path.write_bytes(original)
+
     def test_inner_checks_even_with_updated_digests(self):
         root = self.create()
         manifest = fmt.validate_version(root)
@@ -169,14 +198,24 @@ class BackupRestoreTest(unittest.TestCase):
         self.out.mkdir()
         before = set(self.out.parent.iterdir())
         rename = Path.rename
+        mkdir = Path.mkdir
+        full = False
+
+        def allocate(path, *args, **kwargs):
+            if full:
+                raise OSError("disk full")
+            return mkdir(path, *args, **kwargs)
 
         def fail_second_move(src, dst):
+            nonlocal full
             if dst.parent == self.out and any(self.out.iterdir()):
+                full = True
                 raise OSError("disk full")
             return rename(src, dst)
 
-        with patch.object(Path, "rename", fail_second_move), self.assertRaisesRegex(OSError, "disk full"):
-            backup.restore(root, self.out)
+        with patch.object(Path, "rename", fail_second_move), patch.object(Path, "mkdir", allocate):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                backup.restore(root, self.out)
         self.assertEqual(list(self.out.iterdir()), [])
         self.assertEqual(before, set(self.out.parent.iterdir()))
 
