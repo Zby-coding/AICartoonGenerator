@@ -275,11 +275,13 @@ def _check_file(root, name, record):
             raise BackupError(f"{name} SHA-256 不一致")
 
 
-def _check_environment(root, head):
+def _check_environment(root):
     label = fmt.ENVIRONMENT_FILE
     env = fmt._read_json(root / label, label)
     if (not isinstance(env, dict) or type(env.get("version")) is not int or env["version"] != 1
-            or not isinstance(env.get("commit"), dict) or env["commit"].get("head") != head
+            or not isinstance(env.get("commit"), dict)
+            or not isinstance(env["commit"].get("head"), str)
+            or not fmt.COMMIT_RE.fullmatch(env["commit"]["head"])
             or not isinstance(env.get("images"), list)):
         raise BackupError(f"{label} 格式或提交不符")
     remaining = set(fmt.IMAGE_NAMES)
@@ -292,11 +294,12 @@ def _check_environment(root, head):
         _check_file(root, f"frontend/art/{name}.png", image)
     if remaining:
         raise BackupError(f"{label} 缺少图片 {min(remaining)}")
+    return env["commit"]["head"]
 
 
 def _recovery_git(root, *args):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update(dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(root)))
+    env.update(dict.fromkeys(("TMPDIR", "TEMP", "TMP"), os.curdir))
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0=os.devnull)
     return _git(root, *args, env=env)
@@ -313,16 +316,32 @@ def _check_head(repo, head):
 
 
 def _clone(bundle, repo):
+    if bundle.is_relative_to(repo.parent):
+        bundle = bundle.relative_to(repo.parent)
     try:
-        _recovery_git(repo.parent, "clone", "--quiet", "--origin", "origin", str(bundle), str(repo))
+        _recovery_git(repo.parent, "clone", "--quiet", "--origin", "origin", str(bundle), repo.name)
     except BackupError as error:
         raise BackupError(f"{fmt.CODE_FILE} 克隆失败: {error}") from error
+
+
+def _version_storage(directory):
+    if directory.parent.name.casefold() != "versions":
+        return None
+    storage = directory.parent.parent
+    if (storage / ".index.lock").is_file():
+        return storage
+    try:
+        if directory.name in fmt.read_index(storage)["versions"]:
+            return storage
+    except BackupError:
+        pass
+    return None
 
 
 def _verification_temp(root, excluded=()):
     # gettempdir() probes candidates with a file before returning a path.
     source = root.resolve()
-    storage = source.parent.parent if source.parent.name.lower() == "versions" else source
+    storage = _version_storage(source) or source
     excluded = tuple(Path(path).resolve() for path in excluded)
     default = Path.home() / "AppData/Local/Temp" if os.name == "nt" else Path("/tmp")
     for candidate in (os.getenv("TMPDIR"), os.getenv("TEMP"), os.getenv("TMP"), default):
@@ -357,7 +376,7 @@ def _verify(root: Path, *, excluded=()) -> dict:
         _check_delivery(root / fmt.DELIVERY_DIR, verify_hashes=True)
     except BackupError as error:
         raise BackupError(f"{fmt.DELIVERY_MANIFEST}: {error}") from error
-    _check_environment(root, head)
+    environment_head = _check_environment(root)
     with _verification_temp(root, excluded) as temp:
         work = Path(temp)
         jobs = SimpleNamespace(root=work / "jobs", jobs={}, lock=Lock())
@@ -376,6 +395,11 @@ def _verify(root: Path, *, excluded=()) -> dict:
             raise BackupError(f"{fmt.CODE_FILE} 校验失败: {error}") from error
         _clone(bundle, work / "repo")
         _check_head(work / "repo", head)
+        if environment_head != head:
+            try:
+                _check_head(work / "repo", environment_head)
+            except BackupError as error:
+                raise BackupError(f"{fmt.ENVIRONMENT_FILE} 提交不符: {error}") from error
     return manifest
 
 
@@ -426,11 +450,19 @@ def _restore_tree(path):
     return info.st_dev, info.st_ino, children
 
 
+def _windows_final_path(value):
+    if value.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + value[8:]
+    if value.startswith("\\\\?\\") and re.match(r"[A-Za-z]:\\", value[4:]):
+        return value[4:]
+    return value
+
+
 class _DirectoryAnchor:
     """Keep rollback attached to a directory even when its path is replaced."""
 
     def __init__(self, path, *, allow_rename=False, delete=False):
-        path = Path(path) if delete else Path(path).resolve()
+        path = Path(path) if delete or os.name != "nt" else Path(path).resolve()
         self._path = path
         if os.name == "nt":
             import ctypes
@@ -467,13 +499,12 @@ class _DirectoryAnchor:
             buffer = self._ctypes.create_unicode_buffer(32768)
             length = self._kernel32.GetFinalPathNameByHandleW(
                 self._handle, buffer, len(buffer), 0)
-            if length:
-                value = buffer.value
-                if value.startswith("\\\\?\\UNC\\"):
-                    value = "\\\\" + value[8:]
-                elif value.startswith("\\\\?\\"):
-                    value = value[4:]
-                self._path = Path(value)
+            if not length:
+                length = self._kernel32.GetFinalPathNameByHandleW(
+                    self._handle, buffer, len(buffer), 1)
+            if not length or length >= len(buffer):
+                raise self._ctypes.WinError(self._ctypes.get_last_error())
+            self._path = Path(_windows_final_path(buffer.value))
         else:
             for base in ("/proc/self/fd", "/dev/fd"):
                 try:
@@ -626,6 +657,8 @@ def _backup_version_ancestor(out, source):
     if out.is_relative_to(source):
         return source
     for directory in (out, *out.parents):
+        if _version_storage(directory) is not None:
+            return directory
         if directory.name.lower().startswith(".stage-") and (
                 directory.parent == source.parent.parent or (directory.parent / "versions").is_dir()):
             return directory
@@ -648,30 +681,39 @@ def _backup_version_ancestor(out, source):
     return None
 
 
+def _mount_points():
+    try:
+        with open("/proc/self/mountinfo", "rb") as mounts:
+            return {re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)),
+                           os.fsdecode(line.split(b" ", 5)[4])) for line in mounts}
+    except FileNotFoundError:
+        return set()
+
+
 def restore(root: Path, out: Path) -> Path:
     manifest = _verify(root, excluded=(Path(out).resolve(),))
     existed, identity = _empty_target(out)
     out = out.resolve()
-    storage = root.resolve().parent.parent
-    if any(out.is_relative_to(storage / name) for name in (".index.lock", fmt.INDEX_NAME)):
+    source = root.resolve()
+    storage = _version_storage(source)
+    if storage and any(out.is_relative_to(storage / name) for name in (".index.lock", fmt.INDEX_NAME)):
         raise BackupError(f"恢复目标与存储索引或锁冲突 {out}")
-    ancestor = _backup_version_ancestor(out, root.resolve())
+    ancestor = _backup_version_ancestor(out, source)
     if ancestor is not None:
         raise BackupError(f"恢复目标不能位于备份版本目录内 {ancestor}")
     out.parent.mkdir(parents=True, exist_ok=True)
     anchors = ExitStack()
     try:
         with ExitStack() as reserve, ExitStack() as rollback:
-            mounted = existed and (os.path.ismount(out) or identity[0] != out.parent.stat().st_dev)
+            mounted = existed and (os.path.ismount(out) or identity[0] != out.parent.stat().st_dev
+                                   or (os.name != "nt" and str(out) in _mount_points()))
             base = out if mounted else out.parent
-            if os.name != "nt" or not existed:
-                parent = _DirectoryAnchor(base)
-                anchors.callback(parent.close)
-                if os.name != "nt":
-                    # Keep TemporaryDirectory cleanup relative to the original parent after a rename.
-                    base = Path("/proc/self/fd" if Path("/proc/self/fd").exists() else "/dev/fd") / str(parent._fd)
-            with TemporaryDirectory(dir=base) as temp:
-                workspace = (out if mounted else out.parent) / Path(temp).name
+            parent = _DirectoryAnchor(base)
+            anchors.callback(parent.close)
+            anchored = parent.location() if os.name == "nt" else (
+                Path("/proc/self/fd" if Path("/proc/self/fd").exists() else "/dev/fd") / str(parent._fd))
+            with TemporaryDirectory(dir=anchored) as temp:
+                workspace = Path(temp)
                 stage = workspace / "restore"
                 stage.mkdir()
                 directories = _restore_layout(root, stage)
@@ -684,11 +726,12 @@ def restore(root: Path, out: Path) -> Path:
                 _recovery_git(stage / "repo", "remote", "set-url", "origin", str(out / fmt.CODE_FILE))
                 _check_restored(stage, manifest, directories)
                 stage_device, stage_inode, children = _restore_tree(stage)
-                if not mounted and _empty_target(out) != (existed, identity):
+                if (not base.is_dir() or _directory_identity(base) != parent.identity()
+                        or (not mounted and _empty_target(out) != (existed, identity))):
                     raise BackupError(f"恢复目标已改变 {out}")
                 # Reserve rollback space before publishing, even if a later move fills the disk.
                 quarantine = None
-                allowed = {workspace} if mounted else set()
+                allowed = {out / workspace.name} if mounted else set()
                 if os.name != "nt":
                     private = ".rollback-" + uuid4().hex
                     os.mkdir(private, 0o700, dir_fd=parent._fd)

@@ -126,6 +126,16 @@ class BackupRestoreTest(unittest.TestCase):
                 writes.extend(args[0] for args, _ in created.call_args_list)
                 self.assertFalse([p for p in writes if Path(p).resolve().is_relative_to(self.store)])
 
+    def test_copied_version_under_versions_directory_can_verify(self):
+        root = self.create()
+        copied = self.out / "versions" / root.name
+        shutil.copytree(root, copied)
+        env = dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(self.out))
+        with patch.dict(os.environ, env), patch.object(backup.archive, "restore",
+                                                       wraps=backup.archive.restore) as restore:
+            backup.verify(copied)
+        self.assertTrue(restore.call_args.args[0].root.is_relative_to(self.out))
+
     def test_redirected_temp_never_writes_to_restore_destination(self):
         root = self.create()
         self.out.mkdir()
@@ -198,6 +208,23 @@ class BackupRestoreTest(unittest.TestCase):
                 backup.restore(root, target)
         self.assertFalse((damaged / "nested").exists())
         self.assertEqual(list(stage.iterdir()), [])
+
+    def test_registered_damaged_version_is_protected(self):
+        old = self.create()
+        current = self.create()
+        self.lock.unlink()
+        manifest = old / fmt.MANIFEST_NAME
+        for damaged in (None, b"{", b"{}"):
+            if damaged is None:
+                manifest.unlink()
+            else:
+                manifest.write_bytes(damaged)
+            target = old / "nested" / "restore"
+            with self.subTest(damaged=damaged), \
+                    self.assertRaisesRegex(backup.BackupError, "版本目录"):
+                backup.restore(current, target)
+            self.assertFalse((old / "nested").exists())
+        self.assertFalse(self.lock.exists())
 
     def test_recovery_ignores_global_hooks_and_remote_name(self):
         root = self.create()
@@ -272,6 +299,22 @@ class BackupRestoreTest(unittest.TestCase):
         manifest["commit"]["head"] = env["commit"]["head"] = "0" * 40
         update(fmt.ENVIRONMENT_FILE, json.dumps(env).encode())
         with self.assertRaisesRegex(ValueError, fmt.CODE_FILE):
+            backup.verify(root)
+
+    def test_environment_commit_compares_resolved_head(self):
+        root = self.create()
+        manifest = fmt.validate_version(root)
+        manifest["commit"]["head"] = manifest["commit"]["head"][:9]
+        fmt._write_json(root / fmt.MANIFEST_NAME, manifest)
+        backup.verify(root)
+        path = root / fmt.ENVIRONMENT_FILE
+        env = delivery.read_json(path)
+        env["commit"]["head"] = "0" * 40
+        fmt._write_json(path, env)
+        record = next(item for item in manifest["files"] if item["path"] == fmt.ENVIRONMENT_FILE)
+        record.update(size=path.stat().st_size, sha256=delivery.sha256(path))
+        fmt._write_json(root / fmt.MANIFEST_NAME, manifest)
+        with self.assertRaisesRegex(backup.BackupError, fmt.ENVIRONMENT_FILE):
             backup.verify(root)
 
     def test_concurrent_destination_entries_survive_rollback(self):
@@ -442,7 +485,7 @@ class BackupRestoreTest(unittest.TestCase):
             backup.restore(root, self.out)
         self.assertEqual(list(self.out.iterdir()), [keep])
 
-    def test_mount_point_stages_on_target_filesystem(self):
+    def check_mount_restore(self):
         root = self.create()
         self.out.mkdir()
         publish = backup._publish_entry
@@ -452,8 +495,7 @@ class BackupRestoreTest(unittest.TestCase):
             self.assertTrue(path.is_relative_to(self.out))
             publish(source, target, name)
 
-        with patch.object(os.path, "ismount", return_value=True), \
-                patch.object(backup, "_publish_entry", same_volume):
+        with patch.object(backup, "_publish_entry", same_volume):
             with patch.object(backup, "_check_restored", side_effect=[None, ValueError("bad copy")]), \
                     self.assertRaisesRegex(ValueError, "bad copy"):
                 backup.restore(root, self.out)
@@ -461,6 +503,65 @@ class BackupRestoreTest(unittest.TestCase):
             backup.restore(root, self.out)
         self.assertEqual({p.name for p in self.out.iterdir()},
                          {"repo", "library", "delivery", "environment", "frontend", "code"})
+
+    def test_mount_point_stages_on_target_filesystem(self):
+        with patch.object(os.path, "ismount", return_value=True):
+            self.check_mount_restore()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux mountinfo bind-mount detection")
+    def test_same_device_bind_mount_stages_on_target_filesystem(self):
+        with patch.object(os.path, "ismount", return_value=False), \
+                patch.object(backup, "_mount_points", return_value={str(self.out.resolve())}):
+            self.check_mount_restore()
+
+    def test_windows_final_path_preserves_volume_guid(self):
+        volume = r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\restore"
+        self.assertEqual(backup._windows_final_path(volume), volume)
+        self.assertEqual(backup._windows_final_path(r"\\?\C:\restore"), r"C:\restore")
+        self.assertEqual(backup._windows_final_path(r"\\?\UNC\server\share\restore"),
+                         r"\\server\share\restore")
+
+    def test_parent_rename_during_staging_is_anchored(self):
+        root = self.create()
+        layout = backup._restore_layout
+        for existed in (True, False):
+            parent = self.out / f"staging-parent-{existed}"
+            parent.mkdir(parents=True)
+            out = parent / "target"
+            if existed:
+                out.mkdir()
+            moved = parent.with_name(parent.name + "-moved")
+            renamed = False
+
+            def rename_parent(version, stage):
+                nonlocal renamed
+                try:
+                    parent.rename(moved)
+                except PermissionError:
+                    pass
+                else:
+                    renamed = True
+                    parent.mkdir()
+                    if existed:
+                        out.mkdir()
+                return layout(version, stage)
+
+            failed = False
+            with self.subTest(existed=existed), \
+                    patch.object(backup, "_restore_layout", side_effect=rename_parent):
+                try:
+                    backup.restore(root, out)
+                except backup.BackupError:
+                    failed = True
+            if renamed:
+                self.assertTrue(failed)
+                self.assertEqual(set(moved.iterdir()), {moved / "target"} if existed else set())
+                self.assertEqual(list(parent.iterdir()), [out] if existed else [])
+                self.assertTrue(not existed or list(out.iterdir()) == [])
+            else:
+                self.assertFalse(failed)
+                self.assertEqual(list(parent.iterdir()), [out])
+                self.assertTrue((out / "library" / "项目库.zip").is_file())
 
     @unittest.skipUnless(os.name == "posix", "POSIX non-replacing publication")
     def test_posix_concurrent_empty_directory_is_preserved(self):
