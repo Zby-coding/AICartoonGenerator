@@ -341,3 +341,19 @@ Verdict: CHANGES REQUESTED
 Blocking findings:
 
 1. **Spec §3 — 索引损坏且锁文件缺失时，恢复会创建 `.index.lock` 目录。** `backend/manai/backup.py:327-338,698-704`。`_version_storage()` 在 `.index.lock` 不存在且 `read_index()` 校验失败时返回 `None`，导致 `restore()` 跳过存储保留路径检查。对于载荷完整、索引损坏的版本，指定 `--out <storage>/.index.lock/out`，第 704 行会将 `.index.lock` 创建为目录，阻断后续文件加锁。已通过只读内存模拟确认，合法索引时正确拒绝，损坏索引时进入 `mkdir(<storage>/.index.lock, parents=True, exist_ok=True)`。违反工单第 42、60 行明确要求的恢复不得创建或修改 `.index.lock`。应使保留路径保护在索引损坏时仍然生效，并补充锁缺失与索引损坏组合的回归测试。
+
+## Implementation Report
+
+- 分支 `codex/p24/03-restore-list-rollback`，第 8 轮审核记录 `3a57627`，修复提交 `c72112edabacbd7d92dd6d95855686e9de35e5f8`。
+- 变更文件：`backend/manai/backup.py`、`frontend/tests/test_p24_backup_restore.py` 和本工单（仅追加报告）。恢复时按源版本的 `versions/<版本>` 布局保护存储根的 `.index.lock`、`index.json` 及其子路径，不依赖当前索引能否读取或锁是否存在。未改动临时目录选址和列表语义。
+
+### 检查记录
+
+- Windows 定向回归 `python -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py" -k reserved_paths -v`：修复前 1 项失败（3.934s，未抛出 BackupError）；修复后 1 项通过（4.084s），覆盖损坏或缺失索引与缺失锁的组合。
+- `frontend/` 下 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`：Windows 76 项，72 通过、4 平台跳过，158.891s；WSL PCMClawUbuntu 隔离副本（`umask 077`，同命令使用 `python3`）76 项，75 通过、1 个 Windows 联接测试跳过，11.573s。均退出 0，平台跳过项由另一端覆盖。
+- `npm run test:p23` 15 项通过（6.173s），`npm run check`、`npm run check:docs`（6 份文档、18 个脚本）均退出 0。`git diff --check`、`git diff --cached --check` 和提交钩子通过。
+- `backend/` 临时双版本实测 `python -B -m manai backup verify/restore/list` 均退出 0，非空目标和篡改图片均退出 1，原文件及索引不变。移除锁并损坏索引后，恢复到 `.index.lock/out` 退出 1，恢复到普通新目录退出 0；移除索引后恢复到 `index.json/out`、`.index.lock/out` 均退出 1。各场景存储快照不变。
+
+### 偏差、风险与边界
+
+- 无范围偏差或待决问题。未使用真实项目库、E 盘备份或 GPU，未合并。只保护保留路径，不修复损坏的索引。
