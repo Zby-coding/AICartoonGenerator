@@ -2,11 +2,34 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from playwright.sync_api import expect, sync_playwright
+
+from local_gpu import LOCAL_CHROME, button
 from local_ui import host
 from video_ui import Renderer
 from p22 import exercise, read, resume, save
 from accept_media import check_pictures
 from p22_evidence import verify
+
+
+def check_voice_settings(url, state):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chrome", args=LOCAL_CHROME)
+        page = browser.new_page(storage_state=state)
+        page.goto(url + "/#studio")
+        button(page.get_by_role("navigation", name="创作步骤"), "预览导出").click()
+        button(page, "配音设置").click()
+        default = page.get_by_label("项目默认配音")
+        override = page.get_by_label("镜头 2 音色")
+        expect(default).to_have_value("")
+        default.select_option("Serena")
+        override.select_option("Vivian")
+        button(page, "关闭").click()
+        page.reload()
+        button(page, "配音设置").click()
+        expect(default).to_have_value("Serena")
+        expect(override).to_have_value("Vivian")
+        browser.close()
 
 
 if __name__ == "__main__":
@@ -17,6 +40,7 @@ if __name__ == "__main__":
         renderer = Renderer(root)
         with host(root, renderer=renderer) as url:
             results = exercise(url, root)
+            check_voice_settings(url, root/"2.json")
         models = [req["model"] for req in renderer.requests if req["kind"] == "video"]
         assert models == ["wan", "wan", "h3", "wan"], models
         assert [item["ratio"] for item in results] == [2, 1]
