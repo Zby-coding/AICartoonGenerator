@@ -70,3 +70,14 @@ Claude 补充复核后撤回首轮批准，以本次复核为准。Blocking find
 2. `scripts/agent-loop.ps1:316-328` 仅追加审查记录，保留原工单字节、BOM 和换行。
 3. `scripts/agent-loop.ps1:608-622` 暂存审查记录后、提交前记录 `git write-tree`，提交后核验唯一父提交及完整树一致，覆盖工单模式变更。
 4. `verify/test_agent_loop.py:372-404` 补齐上述反例、BOM/换行保留及 `core.filemode=false` 下钩子修改工单模式的回归测试。
+
+## Implementation Report — round 2
+
+- 分支：`codex/agents/01-task-lifecycle`；返工提交：`bdd7a0f2e7e0a5bf13e7e3e4eca82d638fe79328`。本轮报告另行提交，作为复审点。
+- 变更文件：`scripts/agent-loop.ps1`、`verify/test_agent_loop.py`、本工单。
+- 最小实现：只认本轮唯一报告正文的证据，去掉重复不适用标记后检查内容；改为只追加审核记录，用暂存树及唯一父提交核对交接，替代逐文件排除与文本重读比对。
+- 文档：沿用 `docs/agents/collaboration.md` 的三项单行证据；每轮只追加一份报告，勿把证据放在标题前。下列测试可复验缺证据、BOM/换行及提交钩子变更。
+- 音视频：不适用，只改报告和 Git 交接校验，不涉及媒体处理。
+- 检查结果：修复前复现标题前证据、双报告、BOM/换行丢失及文件模式被改四项失败，另验证两种占位均曾被误接受。修复后 `python -m unittest verify.test_agent_loop -v` 23 项、`python -B -X utf8 -m unittest discover -s verify` 57 项全部通过。
+- 检查结果：`git diff --check`、`git diff --cached --check`、`git diff --check a646bb4b55a44ed25cb00bdd1d2741b76ba04945...HEAD` 及提交钩子的前端类型、文档检查均退出 0，返工提交后 `git status --porcelain` 为空。
+- 风险与边界：报告的实质充分性仍由 Claude 审核；无偏差或待决问题。
