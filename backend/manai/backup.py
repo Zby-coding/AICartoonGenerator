@@ -297,6 +297,8 @@ def _check_environment(root, head):
 def _recovery_git(root, *args):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(root)))
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0=os.devnull)
     return _git(root, *args, env=env)
 
 
@@ -312,7 +314,7 @@ def _check_head(repo, head):
 
 def _clone(bundle, repo):
     try:
-        _recovery_git(repo.parent, "clone", "--quiet", str(bundle), str(repo))
+        _recovery_git(repo.parent, "clone", "--quiet", "--origin", "origin", str(bundle), str(repo))
     except BackupError as error:
         raise BackupError(f"{fmt.CODE_FILE} 克隆失败: {error}") from error
 
@@ -408,8 +410,12 @@ def _empty_target(out):
         raise BackupError(f"恢复目标必须是不存在的路径或普通空目录 {out}")
     if not exists:
         return False, None
+    return True, _directory_identity(out)
+
+
+def _directory_identity(out):
     info = out.lstat()
-    return True, (info.st_dev, info.st_ino)
+    return info.st_dev, info.st_ino
 
 
 def _restore_tree(path):
@@ -420,31 +426,11 @@ def _restore_tree(path):
     return info.st_dev, info.st_ino, children
 
 
-def _unpublish(path, tree, *, remove_self=True):
-    # Remove only our copies, without allocating space on a potentially full volume.
-    device, inode, children = tree
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return
-    if (info.st_dev, info.st_ino) != (device, inode):
-        return
-    if children is None:
-        if os.name == "nt" and stat.S_ISREG(info.st_mode) and not info.st_mode & stat.S_IWRITE:
-            path.chmod(stat.S_IWRITE)
-        path.unlink()
-        return
-    for name, child in children.items():
-        _unpublish(path / name, child)
-    if remove_self and not any(path.iterdir()):
-        path.rmdir()
-
-
 class _DirectoryAnchor:
     """Keep rollback attached to a directory even when its path is replaced."""
 
-    def __init__(self, path, *, allow_rename=False):
-        path = Path(path).resolve()
+    def __init__(self, path, *, allow_rename=False, delete=False):
+        path = Path(path) if delete else Path(path).resolve()
         self._path = path
         if os.name == "nt":
             import ctypes
@@ -464,9 +450,10 @@ class _DirectoryAnchor:
             kernel32.CloseHandle.restype = wintypes.BOOL
             # Read access plus sharing without DELETE pins an existing destination.
             handle = kernel32.CreateFileW(
-                str(path), 0x80100000, 7 if allow_rename else 3, None, 3, 0x02000000, None)
+                str(path), 0x10080 if delete else 0x80100000, 7 if allow_rename else 3,
+                None, 3, 0x02200000 if delete else 0x02000000, None)
             if handle == ctypes.c_void_p(-1).value:
-                raise OSError(ctypes.get_last_error(), f"无法打开恢复目录 {path}")
+                raise ctypes.WinError(ctypes.get_last_error())
             self._ctypes = ctypes
             self._kernel32 = kernel32
             self._handle = handle
@@ -514,73 +501,147 @@ class _DirectoryAnchor:
             self._fd = None
 
 
+def _rename_exclusive(src_fd, src, dst_fd, dst):
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if hasattr(libc, "renameat2"):
+        rename, flag = libc.renameat2, 1  # RENAME_NOREPLACE
+    elif hasattr(libc, "renameatx_np"):
+        rename, flag = libc.renameatx_np, 4  # RENAME_EXCL
+    else:
+        raise BackupError("文件系统不支持无覆盖恢复")
+    if rename(src_fd, os.fsencode(src), dst_fd, os.fsencode(dst), flag):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), dst)
+
+
 def _publish_entry(source, target, name):
     if os.name == "nt":
-        path = source.location() if isinstance(source, _DirectoryAnchor) else source
-        return (path / name).rename(target.location() / name)
-    os.rename(name, name, src_dir_fd=source._fd, dst_dir_fd=target._fd)
+        return (source / name).rename(target.location() / name)
+    _rename_exclusive(source._fd, name, target._fd, name)
 
 
 def _publish_directory(stage, out, parent):
     if os.name == "nt":
         return stage.rename(out)
-    os.rename(stage, out.name, dst_dir_fd=parent._fd)
+    _rename_exclusive(parent._fd, Path(stage.parent.name) / stage.name, parent._fd, out.name)
 
 
-def _unpublish_at(directory_fd, name, tree, *, remove_self=True):
-    device, inode, children = tree
-    try:
-        info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return
-    if (info.st_dev, info.st_ino) != (device, inode):
-        return
-    if children is None:
-        os.unlink(name, dir_fd=directory_fd)
-        return
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    child_fd = os.open(name, flags, dir_fd=directory_fd)
-    try:
-        info = os.fstat(child_fd)
-        if (info.st_dev, info.st_ino) != (device, inode):
-            return
-        for child_name, child in children.items():
-            _unpublish_at(child_fd, child_name, child)
-        if remove_self:
-            with os.scandir(child_fd) as entries:
-                empty = next(entries, None) is None
-            if empty:
-                os.rmdir(name, dir_fd=directory_fd)
-    finally:
-        os.close(child_fd)
-
-
-def _unpublish_anchored(anchor, tree, *, remove_self, parent=None, name=None):
+def _remove_entry(parent, name, tree, quarantine):
     if os.name == "nt":
-        _unpublish(anchor.location(), tree, remove_self=remove_self)
-        return
-    for child_name, child in tree[2].items():
-        _unpublish_at(anchor._fd, child_name, child)
-    if remove_self and parent is not None:
-        with os.scandir(anchor._fd) as entries:
-            empty = next(entries, None) is None
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        # Pin the exact object through both identity verification and disposition.
+        entry = _DirectoryAnchor(parent / name, delete=True)
         try:
-            info = os.stat(name, dir_fd=parent._fd, follow_symlinks=False)
-        except FileNotFoundError:
+            fd = msvcrt.open_osfhandle(entry._handle, os.O_RDONLY)
+            entry._handle = None  # fd now owns the handle
+            try:
+                info = os.fstat(fd)
+                if (info.st_dev, info.st_ino) != tree[:2]:
+                    return
+                dispose = entry._kernel32.SetFileInformationByHandle
+                dispose.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+                flags = wintypes.DWORD(0x11)  # FileDispositionInfoEx: delete, ignore read-only
+                if not dispose(msvcrt.get_osfhandle(fd), 21, ctypes.byref(flags), ctypes.sizeof(flags)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+            finally:
+                os.close(fd)
+        finally:
+            entry.close()
+        return
+
+    # POSIX has no unlink-by-fd. Claim the name privately before checking its identity.
+    slot = uuid4().hex
+    _rename_exclusive(parent, name, quarantine, slot)
+    try:
+        info = os.stat(slot, dir_fd=quarantine, follow_symlinks=False)
+        if (info.st_dev, info.st_ino) == tree[:2]:
+            remove = os.unlink if tree[2] is None else os.rmdir
+            remove(slot, dir_fd=quarantine)
             return
-        if empty and (info.st_dev, info.st_ino) == tree[:2]:
-            os.rmdir(name, dir_fd=parent._fd)
+    except OSError:
+        _rename_exclusive(quarantine, slot, parent, name)
+        raise
+    _rename_exclusive(quarantine, slot, parent, name)
+
+
+def _unpublish_anchored(anchor, tree, quarantine, *, remove_self, parent=None, name=None):
+    errors = []
+
+    def clean(directory, key, recorded):
+        try:
+            path = directory / key if os.name == "nt" else key
+            info = os.stat(path, dir_fd=None if os.name == "nt" else directory, follow_symlinks=False)
+            if (info.st_dev, info.st_ino) != recorded[:2]:
+                return
+            if recorded[2] is not None:
+                if os.name == "nt":
+                    child = _DirectoryAnchor(path)
+                    try:
+                        if child.identity() != recorded[:2] or not sweep(path, recorded):
+                            return
+                    finally:
+                        child.close()
+                else:
+                    fd = os.open(key, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                    try:
+                        if not os.path.samestat(info, os.fstat(fd)) or not sweep(fd, recorded):
+                            return
+                    finally:
+                        os.close(fd)
+            _remove_entry(directory, key, recorded, quarantine)
+        except FileNotFoundError:
+            pass
+        except (OSError, BackupError) as error:
+            errors.append(f"{key}: {error}")
+
+    def sweep(directory, recorded):
+        for key, child in recorded[2].items():
+            clean(directory, key, child)
+        with os.scandir(directory) as entries:
+            return next(entries, None) is None
+
+    if os.name == "nt":
+        location = anchor.location()
+        if remove_self:
+            clean(location.parent, location.name, tree)
+        elif anchor.identity() == tree[:2]:
+            sweep(location, tree)
+    elif sweep(anchor._fd, tree) and remove_self:
+        try:
+            _remove_entry(parent._fd, name, tree, quarantine)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            errors.append(f"{name}: {error}")
+    if errors:
+        raise BackupError("恢复目标回退失败 " + "；".join(errors))
 
 
 def _backup_version_ancestor(out, source):
     if out.is_relative_to(source):
         return source
-    for directory in out.parents:
+    for directory in (out, *out.parents):
+        if directory.name.lower().startswith(".stage-") and (
+                directory.parent == source.parent.parent or (directory.parent / "versions").is_dir()):
+            return directory
         manifest_path = directory / fmt.MANIFEST_NAME
         if not fmt._present(manifest_path):
             continue
         try:
-            fmt.read_manifest(directory)
+            data = fmt._read_json(manifest_path, fmt.MANIFEST_NAME)
+            fmt._fields(data, {"format", "version", "created_at", "commit", "inputs", "counts", "files"},
+                        fmt.MANIFEST_NAME)
+            fmt._format(data["format"], fmt.MANIFEST_NAME)
+            if fmt._version_id(data["version"]) != directory.name:
+                continue
+            fmt._timestamp(data["created_at"], "创建时间")
+            fmt._validate_commit(data["commit"])
+            fmt._validate_inputs(data["inputs"])
         except BackupError:
             continue
         return directory
@@ -600,9 +661,18 @@ def restore(root: Path, out: Path) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     anchors = ExitStack()
     try:
-        with ExitStack() as rollback:
-            with TemporaryDirectory(dir=out.parent) as temp:
-                stage = Path(temp) / "restore"
+        with ExitStack() as reserve, ExitStack() as rollback:
+            mounted = existed and (os.path.ismount(out) or identity[0] != out.parent.stat().st_dev)
+            base = out if mounted else out.parent
+            if os.name != "nt" or not existed:
+                parent = _DirectoryAnchor(base)
+                anchors.callback(parent.close)
+                if os.name != "nt":
+                    # Keep TemporaryDirectory cleanup relative to the original parent after a rename.
+                    base = Path("/proc/self/fd" if Path("/proc/self/fd").exists() else "/dev/fd") / str(parent._fd)
+            with TemporaryDirectory(dir=base) as temp:
+                workspace = (out if mounted else out.parent) / Path(temp).name
+                stage = workspace / "restore"
                 stage.mkdir()
                 directories = _restore_layout(root, stage)
                 for record in manifest["files"]:
@@ -614,8 +684,19 @@ def restore(root: Path, out: Path) -> Path:
                 _recovery_git(stage / "repo", "remote", "set-url", "origin", str(out / fmt.CODE_FILE))
                 _check_restored(stage, manifest, directories)
                 stage_device, stage_inode, children = _restore_tree(stage)
-                if _empty_target(out) != (existed, identity):
+                if not mounted and _empty_target(out) != (existed, identity):
                     raise BackupError(f"恢复目标已改变 {out}")
+                # Reserve rollback space before publishing, even if a later move fills the disk.
+                quarantine = None
+                allowed = {workspace} if mounted else set()
+                if os.name != "nt":
+                    private = ".rollback-" + uuid4().hex
+                    os.mkdir(private, 0o700, dir_fd=parent._fd)
+                    reserve.callback(os.rmdir, private, dir_fd=parent._fd)
+                    quarantine = os.open(private, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent._fd)
+                    anchors.callback(os.close, quarantine)
+                    if mounted:
+                        allowed.add(out / private)
                 if existed:
                     stage_anchor = stage
                     if os.name != "nt":
@@ -623,27 +704,31 @@ def restore(root: Path, out: Path) -> Path:
                         anchors.callback(stage_anchor.close)
                     target = _DirectoryAnchor(out)
                     anchors.callback(target.close)
-                    if (target.identity() != identity
-                            or _restore_tree(out) != (identity[0], identity[1], {})):
+                    if (target.identity() != identity or fmt._is_reparse(out)
+                            or set(out.iterdir()) != allowed):
                         raise BackupError(f"恢复目标已改变 {out}")
                     rollback.callback(_unpublish_anchored, target,
-                                      (identity[0], identity[1], children), remove_self=False)
+                                      (identity[0], identity[1], children), quarantine, remove_self=False)
                     for name in children:
                         _publish_entry(stage_anchor, target, name)
                 else:
-                    parent = _DirectoryAnchor(out.parent)
-                    anchors.callback(parent.close)
                     target = _DirectoryAnchor(stage, allow_rename=True)
                     anchors.callback(target.close)
                     _publish_directory(stage, out, parent)
                     rollback.callback(_unpublish_anchored, target,
-                                      (stage_device, stage_inode, children), remove_self=True,
+                                      (stage_device, stage_inode, children), quarantine, remove_self=True,
                                       parent=parent, name=out.name)
                 expected = ((identity[0], identity[1], children) if existed
                             else (stage_device, stage_inode, children))
-                if _restore_tree(out) != expected:
-                    raise BackupError(f"恢复目标已改变 {out}")
-                _check_restored(out, manifest, directories)
+            if _directory_identity(out) != expected[:2]:
+                raise BackupError(f"恢复目标已改变 {out}")
+            _check_restored(out, manifest, directories)
+            if mounted and quarantine is not None:
+                info = os.fstat(quarantine)
+                expected = (*expected[:2], {**children, private: (info.st_dev, info.st_ino, {})})
+            if _restore_tree(out) != expected:
+                raise BackupError(f"恢复目标已改变 {out}")
+            reserve.close()
             rollback.pop_all()
     finally:
         anchors.close()

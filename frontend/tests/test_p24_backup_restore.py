@@ -186,6 +186,36 @@ class BackupRestoreTest(unittest.TestCase):
                 backup.restore(root, target)
             self.assertFalse((ancestor / "nested").exists())
 
+    def test_damaged_version_and_unfinished_stage_are_protected(self):
+        root = self.create()
+        damaged = self.out.parent / root.name
+        shutil.copytree(root, damaged)
+        (damaged / fmt.CODE_FILE).unlink()
+        stage = self.store / ".stage-starting"
+        stage.mkdir()
+        for target in (damaged / "nested", stage / "nested", stage):
+            with self.subTest(target=target), self.assertRaisesRegex(backup.BackupError, "版本目录"):
+                backup.restore(root, target)
+        self.assertFalse((damaged / "nested").exists())
+        self.assertEqual(list(stage.iterdir()), [])
+
+    def test_recovery_ignores_global_hooks_and_remote_name(self):
+        root = self.create()
+        home = self.out.parent
+        hook = home / "post-checkout"
+        marker = home / "ran"
+        hook.write_text('#!/bin/sh\ntouch "$HOME/ran"\n', encoding="utf8")
+        hook.chmod(0o700)
+        (home / ".gitconfig").write_text(
+            f'[core]\n hooksPath = "{home.as_posix()}"\n[clone]\n defaultRemoteName = other\n',
+            encoding="utf8")
+        with patch.dict(os.environ, HOME=str(home)):
+            backup.verify(root)
+            self.assertFalse(marker.exists())
+            backup.restore(root, self.out)
+            self.assertFalse(marker.exists())
+            self.assertEqual(backup._git(self.out / "repo", "remote"), "origin")
+
     def test_recovery_ignores_external_git_directory(self):
         root = self.create()
         external = self.repo / ".git"
@@ -373,6 +403,105 @@ class BackupRestoreTest(unittest.TestCase):
             if displaced.exists():
                 self.assertEqual(list(displaced.iterdir()), [])
 
+    def test_rollback_race_preserves_replacement_and_cleans_siblings(self):
+        root = self.create()
+        self.out.mkdir()
+        victim = self.out / fmt.CODE_FILE
+        saved = self.out.parent / "saved"
+        remove = backup._remove_entry
+
+        def race(parent, name, *args):
+            if name == victim.name:
+                victim.rename(saved)
+                victim.write_bytes(b"other")
+            if name in ("delivery", "library"):
+                (self.out / name / "keep").touch()
+            return remove(parent, name, *args)
+
+        with patch.object(backup, "_remove_entry", race), \
+                patch.object(backup, "_check_restored", side_effect=[None, ValueError("fail")]), \
+                self.assertRaises(backup.BackupError) as caught:
+            backup.restore(root, self.out)
+        for name in ("delivery", "library"):
+            self.assertIn(name, str(caught.exception))
+        self.assertEqual(victim.read_bytes(), b"other")
+        self.assertEqual({p.relative_to(self.out).as_posix() for p in self.out.rglob("*")},
+                         {"code", fmt.CODE_FILE, "delivery", "delivery/keep", "library", "library/keep"})
+
+    def test_final_head_check_detects_late_addition(self):
+        root = self.create()
+        check = backup._check_head
+        keep = self.out / "late"
+
+        def add(repo, head):
+            check(repo, head)
+            if repo.parent == self.out:
+                keep.write_bytes(b"keep")
+
+        with patch.object(backup, "_check_head", add), self.assertRaisesRegex(backup.BackupError, "恢复目标"):
+            backup.restore(root, self.out)
+        self.assertEqual(list(self.out.iterdir()), [keep])
+
+    def test_mount_point_stages_on_target_filesystem(self):
+        root = self.create()
+        self.out.mkdir()
+        publish = backup._publish_entry
+
+        def same_volume(source, target, name):
+            path = source if isinstance(source, Path) else source.location()
+            self.assertTrue(path.is_relative_to(self.out))
+            publish(source, target, name)
+
+        with patch.object(os.path, "ismount", return_value=True), \
+                patch.object(backup, "_publish_entry", same_volume):
+            with patch.object(backup, "_check_restored", side_effect=[None, ValueError("bad copy")]), \
+                    self.assertRaisesRegex(ValueError, "bad copy"):
+                backup.restore(root, self.out)
+            self.assertEqual(list(self.out.iterdir()), [])
+            backup.restore(root, self.out)
+        self.assertEqual({p.name for p in self.out.iterdir()},
+                         {"repo", "library", "delivery", "environment", "frontend", "code"})
+
+    @unittest.skipUnless(os.name == "posix", "POSIX non-replacing publication")
+    def test_posix_concurrent_empty_directory_is_preserved(self):
+        root = self.create()
+        for existed in (True, False):
+            out = self.out / str(existed)
+            if existed:
+                out.mkdir(parents=True)
+            method = "_publish_entry" if existed else "_publish_directory"
+            publish = getattr(backup, method)
+            created = {}
+
+            def collide(*args):
+                path = out / args[2] if existed else out
+                path.mkdir()
+                created[path] = path.stat()
+                publish(*args)
+
+            with self.subTest(existed=existed), patch.object(backup, method, collide), \
+                    self.assertRaises(FileExistsError):
+                backup.restore(root, out)
+            for path, info in created.items():
+                self.assertTrue(os.path.samestat(info, path.stat()))
+                self.assertEqual(list(path.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX parent descriptor")
+    def test_posix_parent_rename_cleans_stage(self):
+        root = self.create()
+        self.out.mkdir()
+        moved = self.out.with_name("moved")
+        publish = backup._publish_directory
+
+        def displace(*args):
+            self.out.rename(moved)
+            publish(*args)
+
+        with patch.object(backup, "_publish_directory", displace), \
+                self.assertRaises((backup.BackupError, OSError)):
+            backup.restore(root, self.out / "new")
+        self.assertEqual(list(moved.iterdir()), [])
+
     def test_staging_cleanup_failure_rolls_back_publication(self):
         root = self.create()
         self.out.mkdir()
@@ -380,7 +509,7 @@ class BackupRestoreTest(unittest.TestCase):
 
         def fail_cleanup(temp):
             cleanup(temp)
-            if Path(temp.name).parent == self.out.parent:
+            if Path(temp.name).parent.resolve() == self.out.parent:
                 raise OSError("staging cleanup failed")
 
         with patch.object(tempfile.TemporaryDirectory, "cleanup", fail_cleanup):
@@ -393,7 +522,7 @@ class BackupRestoreTest(unittest.TestCase):
         self.out.mkdir()
         before = set(self.out.parent.iterdir())
         publish = backup._publish_entry
-        mkdir = Path.mkdir
+        mkdir = os.mkdir
         full = False
         moved = 0
 
@@ -411,7 +540,7 @@ class BackupRestoreTest(unittest.TestCase):
             return publish(*args)
 
         with patch.object(backup, "_publish_entry", side_effect=fail_second_move), \
-                patch.object(Path, "mkdir", allocate):
+                patch.object(os, "mkdir", allocate):
             with self.assertRaisesRegex(OSError, "disk full"):
                 backup.restore(root, self.out)
         self.assertEqual(list(self.out.iterdir()), [])
