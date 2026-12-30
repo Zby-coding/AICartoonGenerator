@@ -145,6 +145,8 @@ def _check_delivery(package, *, verify_hashes):
     for key in ("entry", "launcher"):
         if not isinstance(manifest.get(key), str) or manifest[key] not in expected:
             raise BackupError(f"交付清单缺少 {key} 文件 {manifest.get(key)}")
+    if manifest["entry"] == manifest["launcher"]:
+        raise BackupError("交付清单 entry 和 launcher 必须指向不同文件")
     for record in manifest["files"]:
         name = fmt._safe_path(record.get("path") if isinstance(record, dict) else None)
         if name not in expected:
@@ -184,7 +186,7 @@ def _smoke(stage, head):
 
 def create(library: Path, package: Path, storage: Path, *, root=delivery.REPO) -> Path:
     head = _clean_head(root)
-    if (fmt._is_reparse(library) or not library.is_file()
+    if (_prohibited(library.name) or fmt._is_reparse(library) or not library.is_file()
             or library.stat().st_size > archive.MAX_ARCHIVE or not is_zipfile(library)):
         raise BackupError(f"项目库 ZIP 无效或超过 1 GiB {library}")
     if not package.is_dir():

@@ -119,6 +119,10 @@ class BackupCreateTest(unittest.TestCase):
         index = fmt.read_index(self.store)
         manifest = self.package / "manifest.json"
         data = delivery.read_json(manifest)
+        manifest.write_text(json.dumps({**data, "launcher": data["entry"]}))
+        with self.assertRaisesRegex(ValueError, "launcher"):
+            self.create()
+        self.assertEqual(fmt.read_index(self.store), index)
         for key in ("entry", "launcher"):
             manifest.write_text(json.dumps({**data, key: "manifest.json"}))
             with self.assertRaisesRegex(ValueError, key):
@@ -172,6 +176,16 @@ class BackupCreateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "copy.html"):
             self.create()
         self.assertFalse((self.store / "index.json").exists())
+
+    def test_credential_library_rejected_before_open(self):
+        self.create()
+        self.create()
+        index = fmt.read_index(self.store)
+        self.library = self.library.rename(self.library.with_name("Cookies"))
+        with patch.object(backup, "is_zipfile", side_effect=AssertionError("opened")), \
+                self.assertRaisesRegex(ValueError, "Cookies"):
+            self.create()
+        self.assertEqual(fmt.read_index(self.store), index)
 
     def test_invalid_library(self):
         self.library.write_bytes(b"invalid")
