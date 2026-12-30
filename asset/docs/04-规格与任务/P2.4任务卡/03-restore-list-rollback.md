@@ -124,3 +124,15 @@ Blocking findings:
 ### 偏差、风险与边界
 
 - 无范围偏差或待决问题。目录比对会遍历克隆仓库，不会锁定外部写入者。最后检查之后的写入和进程被强制终止不在异常回退保障内。仅用临时样本，未触碰真实备份、项目库、GPU 或模型，未合并。
+
+## Review — Claude Code (round 2)
+
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+1. **Standards — Git operations can escape recovery isolation.** `backend/manai/backup.py:123-125,334-340,403` inherits the caller’s Git environment. An absolute `GIT_DIR` can redirect `git init --bare` outside the temporary directory, creating or reinitializing an unrelated repository during verification. This violates ADR-0002 decision 6 and ticket §2’s read-only requirement. Isolate Git subprocesses from inherited repository-selection variables and add a regression test confirming external repositories remain unchanged.
+
+2. **Spec §3 — Rollback requires additional directory allocation after publication failure.** `backend/manai/backup.py:365-381,408-421` calls `stage.mkdir()` before moving published files back. If a move fails because filesystem capacity is exhausted, rollback can fail for the same reason and leave partial contents in an originally empty destination. The current simulated disk-full test permits rollback allocations. Make rollback independent of fresh directory allocation while preserving concurrent additions, and test persistent allocation failure.
+
+3. **Spec §2 — Manifest validation errors omit the required relative path.** `backend/manai/backup.py:316` propagates `validate_version()` errors directly. For example, `commit.dirty == True` produces `成功版本不能来自有改动的工作树` without identifying `backup-manifest.json` (`backend/manai/backup_format.py:484`). Ensure metadata validation errors identify the affected relative path and preserve the original reason. Add regression coverage for malformed manifest and verification metadata.
