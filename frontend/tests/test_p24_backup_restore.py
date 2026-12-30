@@ -141,6 +141,27 @@ class BackupRestoreTest(unittest.TestCase):
                 writes.extend(args[0] for args, _ in created.call_args_list)
                 self.assertFalse([p for p in writes if Path(p).resolve().is_relative_to(self.store)])
 
+    def test_verification_temp_avoids_other_versions_without_valid_index(self):
+        previous = self.create()
+        current = self.create()
+        self.lock.unlink()
+        index = self.store / fmt.INDEX_NAME
+        for directory, data in ((previous, b"{"), (self.store, b"{}"), (previous / "library", None)):
+            if data is None:
+                index.unlink()
+            else:
+                index.write_bytes(data)
+            before = self.snapshot()
+            env = dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(directory))
+            with self.subTest(directory=directory), patch.dict(os.environ, env), \
+                    patch.object(backup.archive, "restore", wraps=backup.archive.restore) as restore:
+                backup.verify(current)
+                backup.restore(current, self.out / directory.name)
+                self.assertEqual(restore.call_count, 2)
+                for call in restore.call_args_list:
+                    self.assertFalse(call.args[0].root.is_relative_to(self.store))
+                self.assertEqual(before, self.snapshot())
+
     def test_copied_version_under_versions_directory_can_verify(self):
         root = self.create()
         copied = self.out / "versions" / root.name

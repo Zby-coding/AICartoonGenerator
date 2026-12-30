@@ -16,6 +16,8 @@ from zipfile import is_zipfile
 from . import archive, backup_format as fmt, delivery
 from .backup_format import BackupError
 
+_STORAGE_METADATA = (".index.lock", fmt.INDEX_NAME)
+
 _PRIVATE_DIRECTORIES = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -324,36 +326,32 @@ def _clone(bundle, repo):
         raise BackupError(f"{fmt.CODE_FILE} 克隆失败: {error}") from error
 
 
-def _version_storage(directory):
+def _version_storage(directory, *, require_marker=True):
     if directory.parent.name.casefold() != "versions":
         return None
     storage = directory.parent.parent
-    if (storage / ".index.lock").is_file():
+    if not require_marker or any(fmt._present(storage / name) for name in _STORAGE_METADATA):
         return storage
-    try:
-        if directory.name in fmt.read_index(storage)["versions"]:
-            return storage
-    except BackupError:
-        pass
     return None
 
 
 def _verification_temp(root, excluded=()):
     # gettempdir() probes candidates with a file before returning a path.
     source = root.resolve()
-    storage = _version_storage(source) or source
+    storage = _version_storage(source)
     excluded = tuple(Path(path).resolve() for path in excluded)
     default = Path.home() / "AppData/Local/Temp" if os.name == "nt" else Path("/tmp")
     for candidate in (os.getenv("TMPDIR"), os.getenv("TEMP"), os.getenv("TMP"), default):
         if not candidate:
             continue
-        directory = Path(candidate).resolve()
-        if (directory.is_relative_to(storage)
-                or any(directory.is_relative_to(path) for path in excluded)):
-            continue
         try:
+            directory = Path(candidate).resolve()
+            if (not directory.is_dir() or (storage and directory.is_relative_to(storage))
+                    or any(directory.is_relative_to(path) for path in excluded)
+                    or _backup_version_ancestor(directory, source) is not None):
+                continue
             return TemporaryDirectory(dir=directory)
-        except OSError:
+        except (OSError, BackupError):
             continue
     raise BackupError("备份存储外没有可用的系统临时目录")
 
@@ -695,8 +693,8 @@ def restore(root: Path, out: Path) -> Path:
     existed, identity = _empty_target(out)
     out = out.resolve()
     source = root.resolve()
-    storage = source.parent.parent if source.parent.name.casefold() == "versions" else None
-    if storage and any(out.is_relative_to(storage / name) for name in (".index.lock", fmt.INDEX_NAME)):
+    storage = _version_storage(source, require_marker=False)
+    if storage and any(out.is_relative_to(storage / name) for name in _STORAGE_METADATA):
         raise BackupError(f"恢复目标与存储索引或锁冲突 {out}")
     ancestor = _backup_version_ancestor(out, source)
     if ancestor is not None:
