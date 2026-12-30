@@ -316,3 +316,20 @@ Blocking findings:
 5. **Spec §2 — 临时目录选址按父目录名推断存储根，误拒合法版本。** `backend/manai/backup.py:322-339`。`parent.name == "versions"` 即把上一级目录当作存储根。校验复制到 `/tmp/versions/v1` 的合法版本时，`/tmp` 被排除，所有候选临时目录均被拒绝，报“备份存储外没有可用的系统临时目录”。应仅在实际位于已登记存储的 `versions/` 下时排除存储根，不要仅凭目录名推断。
 
 6. **Spec §2 — 环境清单提交号仍使用原始字符串等值比较。** `backend/manai/backup.py:282`。格式校验允许 `manifest["commit"]["head"]` 为 7-64 位短 SHA，而环境清单由 `delivery.build_manifest` 写入完整 40 位 SHA。合法版本中两者指向同一提交时会因字符串不等被 `verify` 拒绝。应像 `_check_head` 一样解析为完整提交号后比较。
+
+## Implementation Report
+
+- 分支 `codex/p24/03-restore-list-rollback`，第 7 轮审核记录 `16dd165`，修复提交 `c787559c07fa8b2de7ad0bf6713f7ba49f713440`。第 8 轮遇到 429 后保留原回归用例，由当前 Codex 会话在同一工作树接续。
+- 变更文件为 `backend/manai/backup.py`、`frontend/tests/test_p24_backup_restore.py` 和本工单（仅追加报告）。
+- 暂存、复制、克隆和清理使用已固定的父目录，发布前复核父目录身份。保留 Windows 卷 GUID 绝对路径，在 Linux 识别同设备绑定挂载。依据存储标记或索引保护清单损坏的旧版本，独立副本仅因上级目录叫 versions 不再被误拒。环境清单和版本清单中的提交号分别在克隆仓库内核对，允许长短写法指向同一提交。
+
+### 检查记录
+
+- WSL PCMClawUbuntu 隔离副本，`umask 077`。修复前选取 6 项新回归，1.042s，含子用例 4 failures、3 errors。真实同设备绑定挂载复现 EXDEV。修复后 `python3 -B -X utf8 -m unittest discover -s tests -p "test_p24_backup_restore.py" -v` 退出 0，29 项全通过，6.652s。独立挂载命名空间中实测含空格路径的 bind mount 和 tmpfs，均在模拟复核失败后回退为空，再次恢复成功且代码包逐字节相同。已卸载并清理。
+- Windows 的 `frontend/` 原样执行 `python -B -X utf8 -m unittest discover -s tests -p "test_p24*.py"`，退出 0，75 项，171.942s，71 通过、4 项平台跳过、0 failures、0 errors。4 项均已在上述 WSL 测试通过。本次使用系统 icacls，无临时替换。
+- `npm run test:p23` 退出 0，15 项通过，6.108s。`npm run check` 和 `npm run check:docs` 均退出 0，类型无诊断，6 份文档、18 个脚本通过。`git diff --check`、`git diff --cached --check` 和 pre-commit 检查均通过。
+- `backend/` 使用两份临时成功版本实测 `python -B -m manai backup verify <上一版本>`、`restore <上一版本> --out <新目录>`、`list --storage <存储目录>`，均退出 0。非空目录恢复退出 1 并保留原文件。恢复前后存储快照一致。篡改当前版本图片一字节后校验退出 1，点名 `frontend/art/anime.png`，索引未变且未创建锁文件。
+
+### 偏差、风险与边界
+
+- Windows 卷 GUID 使用路径样本验证，未实挂无盘符卷，未实测 macOS。未触碰真实备份、项目库或 GPU，未合并。进程被强制终止及最终校验后的外部写入仍不在回退保障范围内。
