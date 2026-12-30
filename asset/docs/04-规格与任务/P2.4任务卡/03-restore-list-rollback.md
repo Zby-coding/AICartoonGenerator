@@ -357,3 +357,11 @@ Blocking findings:
 ### 偏差、风险与边界
 
 - 无范围偏差或待决问题。未使用真实项目库、E 盘备份或 GPU，未合并。只保护保留路径，不修复损坏的索引。
+
+## Review — Claude Code (round 9)
+
+Verdict: CHANGES REQUESTED
+
+Blocking findings:
+
+1. **Spec §2、§3 — 索引损坏且锁文件缺失时，校验可在上一成功版本内创建临时文件。** `backend/manai/backup.py:327-355,380-386`。当 `.index.lock` 缺失、`index.json` 损坏时，`_version_storage()` 返回 `None`，`_verification_temp()` 仅排除当前源版本。若 `TMPDIR` 指向同一存储的 `versions/v1`，校验 `versions/v2` 时会选中 `v1` 创建临时目录，随后在其中恢复 ZIP、初始化 Git 仓库并克隆代码。已通过只读内存模拟确认，合法索引时排除该路径，损坏索引时 `verify` 和 `restore` 均选中 `versions/v1`。违反工单第 29、33、37 行的隔离校验及只读要求，以及 ADR-0002 决策 2、6。应在索引损坏时仍排除可识别的备份存储及其他版本目录，保留独立副本校验能力，并补充组合回归测试。
