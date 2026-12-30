@@ -47,3 +47,14 @@ Status: ready-for-agent
 - 提交后确认工作树干净。报告记录实际命令、结果、变更文件、风险及交接提交，交 Claude 终审。
 
 ## Comments
+
+## Implementation Report — round 1
+
+- 分支：`codex/agents/01-task-lifecycle`；实现提交：`5daf7bd9d9a380d3637fd5e8e86e6d41b302d2ba`。本报告单独提交，该提交为送审点；批准后仅追加审核记录，交接 SHA 由 Git 记录。
+- 变更文件：本工单、`AGENTS.md`、`CLAUDE.md`、`docs/agents/collaboration.md`、`scripts/agent-loop.ps1`、`verify/test_agent_loop.py`。
+- 最小实现：沿用现有独立工作树和返工循环，复用同一份每轮提示与报告校验；只新增证据门槛和审核记录核对，不另建调度器、部署服务或引入依赖。
+- 文档：`docs/agents/collaboration.md` 记录手工及脚本交接、三项必填证据和发布条件。运行该文档的单工单命令，核对工单审核记录和 `result.json` 中的 `reviewed_commit`、`head_commit`。
+- 音视频：不适用，仅修改协作规则和调度流程，不改变生成、合成或导出。测试中的媒体数字为模拟输入，不是性能实测。
+- 检查结果：先在旧脚本复现缺失已审 SHA、返工漏报、审核提交夹带文件三项失败。修改后 `python -m unittest verify.test_agent_loop -v` 19 项通过；`python -B -X utf8 -m unittest discover -s verify` 53 项通过。
+- 检查结果：`npm.cmd --prefix frontend run check`、`npm.cmd --prefix frontend run check:docs`（6 份文档、18 个脚本）、`git diff --check`、`git diff --cached --check`、`git diff --check a646bb4b55a44ed25cb00bdd1d2741b76ba04945...HEAD` 均退出 0；实现提交后 `git status --porcelain` 无输出。
+- 风险与边界：脚本只检验证据结构，不靠行数或关键词替代 Claude 亲审。远端核验与删除由 Claude 在批准且授权后独立执行。无范围偏差、无待决问题。
