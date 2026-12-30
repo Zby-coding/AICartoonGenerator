@@ -49,9 +49,9 @@ foreach ($raw in ($env:MANAI_PRIVATE_DIRS -split "`n")) {
 """
 
 _PROHIBITED_SUFFIXES = {".safetensors", ".ckpt", ".pth", ".pt", ".gguf", ".onnx", ".h5",
-                        ".keras", ".weights", ".bin", ".dll", ".exe", ".pyd", ".so", ".dylib"}
+                        ".keras", ".weights", ".tflite", ".bin", ".dll", ".exe", ".pyd", ".so", ".dylib"}
 _PROHIBITED_NAMES = {"cookies", "signons.sqlite", "logins.json", "logins-backup.json",
-                     "key4.db", "local state"}
+                     "key4.db", "local state", "flax_model.msgpack", "sessionstore.jsonlz4"}
 
 
 def _prohibited(name):

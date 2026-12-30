@@ -13,6 +13,8 @@ from zipfile import ZipFile
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend"))
 from manai import backup, backup_format as fmt, delivery
 
+PRIVATE_PAYLOADS = ("model.tflite", "flax_model.msgpack", "sessionstore.jsonlz4")
+
 
 class BackupCreateTest(unittest.TestCase):
     def setUp(self):
@@ -191,6 +193,9 @@ class BackupCreateTest(unittest.TestCase):
         self.assertFalse((self.store / "index.json").exists())
 
     def test_forbidden_delivery_files_are_rejected_before_copy(self):
+        self.create()
+        self.create()
+        index = fmt.read_index(self.store)
         manifest = self.package / "manifest.json"
         data = delivery.read_json(manifest)
         for name in ("model.safetensors", "Cookies", "Login Data", "pytorch_model.bin",
@@ -198,7 +203,7 @@ class BackupCreateTest(unittest.TestCase):
                      "model.keras", "signons.sqlite", "libpython3.11.so.1.0",
                      "yolov3.weights", "model.ckpt.data-00000-of-00001",
                      "ckpt-1.data-00000-of-00001", "variables/variables.data-00000-of-00001",
-                     "model.ckpt-1000.data-00000-of-00001"):
+                     "model.ckpt-1000.data-00000-of-00001", *PRIVATE_PAYLOADS):
             with self.subTest(name):
                 path = self.package / name
                 path.parent.mkdir(exist_ok=True)
@@ -209,8 +214,23 @@ class BackupCreateTest(unittest.TestCase):
                         patch.object(shutil, "copyfile", side_effect=AssertionError("copied")), \
                         self.assertRaisesRegex(ValueError, name):
                     self.create()
-                self.assertFalse(self.store.exists())
+                self.assertEqual(fmt.read_index(self.store), index)
                 path.unlink()
+
+    def test_private_payloads_in_history_preserve_existing_pointers(self):
+        self.create()
+        self.create()
+        index = fmt.read_index(self.store)
+        base = self.git("rev-parse", "HEAD")
+        for name in PRIVATE_PAYLOADS:
+            with self.subTest(name):
+                self.git("checkout", "-q", "--detach", base)
+                (self.repo / name).write_bytes(b"private")
+                self.git("add", "--", name)
+                self.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", name)
+                with self.assertRaisesRegex(ValueError, name):
+                    self.create()
+                self.assertEqual(fmt.read_index(self.store), index)
 
     def test_prohibited_file_in_git_history_is_rejected(self):
         first = self.create()
