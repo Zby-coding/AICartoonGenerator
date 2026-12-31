@@ -17,12 +17,16 @@ Read `docs/agents/collaboration.md` whenever planning, handing off, or reviewing
 
 ### Issue tracker
 
-Local Markdown specs and tickets live under `.scratch/`. See `docs/agents/issue-tracker.md`.
+Local Markdown specs and tickets live under `.scratch/`
+or `asset/docs/04-规格与任务/` for versioned releases.
+See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-The tracker uses the five canonical labels from `triage-labels.md`. See `docs/agents/triage-labels.md`.
+Use the five canonical triage labels.
+See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-This repo uses single-context domain docs: `asset/docs/01-产品与术语/GLOSSARY.md` and `asset/docs/04-规格与任务/ADR-*.md`. See `docs/agents/domain.md`.
+This repo uses single-context domain docs under `asset/docs/`.
+See `docs/agents/domain.md`.

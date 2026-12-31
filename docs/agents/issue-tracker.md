@@ -1,22 +1,26 @@
 # Issue tracker: Local Markdown
 
-Issues and specs for this repo live as markdown files in `.scratch/`.
+Specs and implementation tickets live in local Markdown files.
+
+| Scope | Spec | Ticket |
+| --- | --- | --- |
+| Feature | `.scratch/<feature>/spec.md` | `.scratch/<feature>/issues/<NN>-<slug>.md` |
+| Release | `asset/docs/04-规格与任务/P<major>.<minor>-SPEC.md` | `asset/docs/04-规格与任务/P<major>.<minor>任务卡/<NN>-<slug>.md` |
 
 ## Conventions
 
-- One feature per directory: `.scratch/<feature-slug>/`
-- The spec is `.scratch/<feature-slug>/spec.md`
-- Implementation issues are one file per ticket at `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
-- Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
-- Comments and conversation history append to the bottom of the file under a `## Comments` heading
+- Use one file per ticket, numbered from `01` within each feature or release.
+- Record exactly one status line before the first `##` heading. Use `Status:` or `**Status:**` followed by the current status. See `triage-labels.md` for the five triage labels.
+- Append comments, implementation reports and review records under `## Comments` in the original ticket.
+- Follow `docs/agents/collaboration.md` for handoff, review and merge.
 
 ## When a skill says "publish to the issue tracker"
 
-Create a new file under `.scratch/<feature-slug>/` (creating the directory if needed).
+Use `.scratch/` by default. When an existing release spec covers the work, publish tickets in that release's matching `任务卡` directory. Create the selected directory as needed.
 
 ## When a skill says "fetch the relevant ticket"
 
-Read the file at the referenced path. The user will normally pass the path or the issue number directly.
+Read the referenced path. Resolve a ticket number within the specified feature or release.
 
 ## Wayfinding operations
 
