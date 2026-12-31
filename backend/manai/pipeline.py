@@ -1,5 +1,5 @@
 """单机、单镜、串行执行。每次尝试使用单独的目录，重做保留历史。"""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import json
 import os
@@ -8,6 +8,7 @@ import tempfile
 import time
 from uuid import uuid4
 
+from .batch_lock import video_worker
 from .comfy import Cancelled, Comfy, GenerationError, Pending, resolve_models
 from .graphs import FRAMES, STAGES, make_graph, prompts
 from .media import check_encoder, encode, verify_image
@@ -89,17 +90,18 @@ def generate(api, spec, folder, source, attempt, timeout, checkpoint):
     graph = make_graph(spec, attempt["stage"], attempt["seed"], image,
                        prefix=f"manai/{uuid4().hex}/{attempt['stage']}")
     save(folder / "workflow.json", graph)
-    submitted = time.monotonic()
-    attempt["prompt_id"] = api.submit(graph)
-    checkpoint()
-    print(f"  ComfyUI {attempt['prompt_id']}", flush=True)
-    try:
-        result = api.wait(attempt["prompt_id"], timeout)
-    except GenerationError as exc:
-        attempt["server_execution_s"] = execution_seconds(exc.status)
-        raise
-    finally:
-        attempt["queue_and_execution_s"] = round(time.monotonic() - submitted, 3)
+    with video_worker(folder) if attempt["stage"] == "video" else nullcontext():
+        submitted = time.monotonic()
+        attempt["prompt_id"] = api.submit(graph)
+        checkpoint()
+        print(f"  ComfyUI {attempt['prompt_id']}", flush=True)
+        try:
+            result = api.wait(attempt["prompt_id"], timeout)
+        except GenerationError as exc:
+            attempt["server_execution_s"] = execution_seconds(exc.status)
+            raise
+        finally:
+            attempt["queue_and_execution_s"] = round(time.monotonic() - submitted, 3)
     attempt["server_execution_s"] = execution_seconds(result["status"])
     return collect(api, result, spec, folder, attempt)
 
