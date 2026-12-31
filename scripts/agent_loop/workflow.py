@@ -435,8 +435,13 @@ def drive(root, store, batch_id, tickets, *, retry_paths=None, external=(), init
     if not initial:
         for ticket in tickets.values():
             data = saved["tasks"].get(ticket.path)
-            if data and not data["owner"] and (data.get("intent") or {}).get("log"):
-                Task(root, store, saved, ticket).recover_call(data["intent"])
+            if not data or data["owner"] or data["phase"] == "manual" or not (data.get("intent") or {}).get("log"):
+                continue
+            task = Task(root, store, saved, ticket)
+            try:
+                task.recover_call(data["intent"])
+            except (commands.UnsafeProcessError, ValueError, KeyError, TypeError, OSError) as error:
+                task.save(phase="manual", checkpoint=data["phase"], reason=f"命令恢复交 Claude 核实：{error}")
         info = saved["info"]
         latest = git(root, "rev-parse", f"refs/heads/{info['target']}")
         for path, data in saved["tasks"].items():
@@ -489,7 +494,8 @@ def drive(root, store, batch_id, tickets, *, retry_paths=None, external=(), init
                 if data["phase"] == "approved" and not data["publish"]:
                     continue
                 if data.get("polled", 0) >= started:
-                    if data["phase"] == "reopened" and data["publish"] and ticket.path in repairable:
+                    if (data["phase"] == "reopened" and data["publish"] and ticket.path in repairable
+                            and ticket.satisfied(completed)):
                         repairs.append(number)
                     continue
                 if data["phase"] not in STAGES:

@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from .review import report_body
 from .tickets import Ticket, current_ticket
 
 
@@ -193,12 +194,40 @@ def latest_change(root: Path, base: str, path: str) -> str:
     return git(root, "log", "--first-parent", "-1", "--format=%H", base, "--", f":(literal){path}")
 
 
+def same_delivery(evidence: dict, task: dict) -> bool:
+    return evidence.get("state") == "ci" and all(
+        evidence[key] == task[key] for key in ("reviewed_commit", "head_commit", "merge_commit")
+    )
+
+
+def mainline_delivery(root: Path, base: str, ticket: Ticket) -> dict:
+    revision = base
+    if ticket.verdict == "APPROVED" and not ticket.error:
+        changes = git(root, "log", "--first-parent", "--format=%H %P", base, "--", f":(literal){ticket.path}")
+        for change in changes.splitlines():
+            commit, *parents = change.split()
+            if len(parents) != 1:
+                break
+            try:
+                added = ticket_append(root, ticket.path, parents[0], commit).decode("utf-8")
+                if not report_body(added.replace("\r\n", "\n")).strip():
+                    break
+            except ValueError:
+                break
+            revision = parents[0]
+    if revision != base:
+        ticket = current_ticket(root, revision, ticket.path)
+    return historical(root, revision, ticket)
+
+
 def newer_delivery(root: Path, base: str, path: str, merged: str) -> dict:
-    if latest_change(root, base, path) == merged:
+    if merged and latest_change(root, base, path) == merged:
         return {}
     ticket = current_ticket(root, base, path)
-    evidence = historical(root, base, ticket) if ticket else {}
-    if evidence.get("state") != "ci" or not _contains(root, evidence["merge_commit"], merged):
+    evidence = mainline_delivery(root, base, ticket) if ticket else {}
+    if evidence.get("merge_commit") == merged:
+        return {}
+    if evidence.get("state") != "ci" or (merged and not _contains(root, evidence["merge_commit"], merged)):
         raise ValueError(f"原卡最新交接待核实 {path}：{evidence.get('reason', '缺少可验证的主线交付')}")
     return evidence
 
@@ -222,12 +251,10 @@ def historical(root: Path, base: str, ticket: Ticket) -> dict:
         head = merged if len(parents) == 1 else parents[1]
         tree = _approval(root, ticket.path, reviewed, head, legacy=True)
         if head != merged:
-            git(root, "merge-base", "--is-ancestor", parents[0], reviewed)
+            if not _contains(root, reviewed, parents[0]):
+                raise ValueError("Reviewed commit does not include the previous mainline")
             if git(root, "rev-parse", f"{merged}^{{tree}}") != tree:
                 raise ValueError("Unexpected merge tree")
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-        detail = (exc.stderr or b"").decode("utf-8", errors="replace").strip()
-        return {"state": "manual", "reason": f"{exc} {detail}".strip()}
     except ValueError as exc:
         return {"state": "manual", "reason": str(exc)}
     return {"state": "ci", "reviewed_commit": reviewed, "head_commit": head, "merge_commit": merged}
@@ -388,7 +415,7 @@ def ci_status(root: Path, main: str, merge_commit: str, required=("check",), *, 
     remote = _remote(root, main)
     if not remote or merge_commit not in git(root, "rev-list", "--first-parent", remote).splitlines():
         raise ValueError("Delivery is missing from the remote mainline")
-    if ticket_path and latest_change(root, remote, ticket_path) != merge_commit:
+    if ticket_path and newer_delivery(root, remote, ticket_path, merge_commit):
         raise ValueError(f"远端原卡已有其他变更 {ticket_path}")
     checks = {}
     for run in runner(root, main, merge_commit):

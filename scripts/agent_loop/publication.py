@@ -39,10 +39,14 @@ def refresh_delivery(root, info, path, merged, *, poll=True):
     try:
         newer = delivery.newer_delivery(root, info["base"], path, merged)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
-        return {"phase": "ci", "merge_commit": merged, "ci": None, "release_pending": True,
-                "historical": True, "publish": False, "cleanup": None, "reason": f"最新交付待核实：{error}"}
+        waiting = {"phase": "ci", "merge_commit": merged, "ci": None, "release_pending": True,
+                   "reason": f"最新交付待核实：{error}"}
+        if isinstance(error, ValueError):
+            waiting.update(historical=True, publish=False, cleanup=None)
+        return waiting
     if newer:
-        return {**newer, "historical": True, "publish": False, "cleanup": None, "intent": None,
+        return {**newer, "historical": True, "historical_tree": False, "publish": False, "publish_grant": None,
+                "cleanup": None, "cleanup_attempts": 0, "intent": None,
                 **observe_ci(root, info, newer["merge_commit"], path)}
     if poll:
         return observe_ci(root, info, merged, path)
@@ -97,7 +101,7 @@ def cleanup_after_ci(data):
 def verify_ci(task):
     data = task.data
     merged = data["merge_commit"]
-    if data.get("historical") or data.get("cleanup"):
+    if data.get("historical") or data.get("cleanup") or data["phase"] == "repair":
         observed = observe_ci(task.root, task.info, merged, task.ticket.path)
         ci = observed["ci"]
         if ci is None:
@@ -109,6 +113,8 @@ def verify_ci(task):
     phase = ci_phase(ci)
     if phase == "done":
         task.finish("done", ci=ci, release_pending=False, cleanup=cleanup_after_ci(data))
+    elif phase == "reopened" and data["phase"] == "repair":
+        task.save(ci=ci)
     elif phase == "reopened":
         action = "retry 在原卡修复" if data["publish"] else "缺少原卡修复授权，请 Claude 核实"
         task.finish("reopened", ci=ci, release_pending=True, polled=time.time(),
@@ -122,6 +128,10 @@ def reopen(task):
     merged = data["merge_commit"]
     if not data["publish"]:
         raise ValueError("缺少原卡修复授权")
+    if (data.get("intent") or {}).get("operation") != "reopen":
+        verify_ci(task)
+        if data["phase"] != "repair":
+            return
     if data["rounds"] >= task.info["max_rounds"]:
         raise ValueError("CI 修复需要再次审查，已达总轮次上限")
     target = task.info["target"]
@@ -131,7 +141,7 @@ def reopen(task):
     delivery.git(task.root, "diff", "--exit-code", merged, main, "--", f":(literal){task.ticket.path}")
     if data.get("historical"):
         evidence = delivery.historical(task.root, main, task.ticket)
-        if any(evidence.get(key) != data[key] for key in ("reviewed_commit", "head_commit", "merge_commit")):
+        if not delivery.same_delivery(evidence, data):
             raise ValueError("原卡历史交接与主线证据不符")
         owned = data.get("historical_tree", False)
         if not owned:
@@ -160,6 +170,13 @@ def reopen(task):
 
 def cleanup(task):
     merged = task.data["merge_commit"]
+    if "cleanup_attempts" not in task.data:
+        intents = [failure.get("intent") for failure in task.data.get("failures", [])]
+        intents.append(task.data.get("intent"))
+        calls = {intent["log"] for intent in intents
+                 if intent and intent.get("operation") == "cleanup" and intent.get("sha") == merged}
+        if calls:
+            task.save(cleanup_attempts=len(calls))
 
     def actual():
         return delivery.cleanup_state(task.root, release(task), merged,

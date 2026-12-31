@@ -57,6 +57,16 @@ def _has_evidence(value: str) -> bool:
     return any(char.isalnum() for char in detail)
 
 
+def report_body(added: str, *, needs_comments=False) -> str:
+    prefix = r"##[ \t]+Comments[ \t]*\n\s*" if needs_comments else ""
+    heading = re.match(rf"(?i)\s*{prefix}##[ \t]+Implementation Report\b[^\n]*\n", added)
+    if not heading or re.search(r"(?m)^[ \t]*#{1,2}(?:[ \t]|$)", added[heading.end():]):
+        raise ValueError("Append exactly one Implementation Report under Comments")
+    if re.search(r"(?i)AGENT_LOOP_(?:VERDICT|BLOCKING)|(?:\bverdict|审[查核]结论|裁决)[* \t]*[:：]", added):
+        raise ValueError("Implementation reports cannot declare a review decision")
+    return added[heading.end():]
+
+
 def verify_report(previous: str, current: str) -> None:
     previous, current = _normalize(previous), _normalize(current)
     if not current.startswith(previous):
@@ -64,16 +74,10 @@ def verify_report(previous: str, current: str) -> None:
     added = current[len(previous):]
     if previous and not previous.endswith("\n") and not added.startswith("\n"):
         raise ValueError("Report must start on a new line")
-    comments = r"##[ \t]+Comments[ \t]*"
-    prefix = "" if re.search(rf"(?im)^{comments}$", previous) else comments + r"\n\s*"
-    heading = re.match(rf"(?i)\s*{prefix}##[ \t]+Implementation Report\b[^\n]*\n", added)
-    if not heading or re.search(r"(?m)^[ \t]*#{1,2}(?:[ \t]|$)", added[heading.end():]):
-        raise ValueError("Append exactly one Implementation Report under Comments")
+    comments = re.search(r"(?im)^##[ \t]+Comments[ \t]*$", previous)
+    report = report_body(added, needs_comments=not comments)
     if added.strip() in previous:
         raise ValueError("The implementation report was already recorded")
-    if re.search(r"(?i)AGENT_LOOP_(?:VERDICT|BLOCKING)|(?:\bverdict|审[查核]结论|裁决)[* \t]*[:：]", added):
-        raise ValueError("Implementation reports cannot declare a review decision")
-    report = added[heading.end():]
     records = re.sub(r"[:：][ \t]*\n[ \t]+", ": ", report)
     fields = "|".join((*_REQUIRED.values(), *_BULLETS))
     records = re.sub(rf"(?im)^(### .+)\n\s*(?!#|- (?:{fields}))", r"\1 ", records)
