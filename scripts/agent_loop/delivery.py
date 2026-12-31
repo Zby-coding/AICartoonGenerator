@@ -295,9 +295,9 @@ def release_state(
     }
 
 
-def _workflow_runs(root: Path, main: str, commit: str) -> list[dict]:
+def workflow_runs(root: Path, main: str, commit: str, *, command=("gh",)) -> list[dict]:
     output = _output(
-        root, "gh", "api", "repos/{owner}/{repo}/actions/runs", "--method", "GET", "--paginate", "--slurp",
+        root, *command, "api", "repos/{owner}/{repo}/actions/runs", "--method", "GET", "--paginate", "--slurp",
         "-f", f"branch={main}", "-f", f"head_sha={commit}", "-f", "event=push", "-f", "per_page=100",
     )
     pages = json.loads(output)
@@ -322,7 +322,7 @@ def _latest(previous: dict | None, run: dict) -> dict:
     return run if version > prior else previous
 
 
-def ci_status(root: Path, main: str, merge_commit: str, required=("check",), *, runner=_workflow_runs) -> dict:
+def ci_status(root: Path, main: str, merge_commit: str, required=("check",), *, runner=workflow_runs) -> dict:
     _require_sha(merge_commit)
     if isinstance(required, str):
         required = (required,)
@@ -350,7 +350,7 @@ def ci_status(root: Path, main: str, merge_commit: str, required=("check",), *, 
 
 def cleanup_state(
     root: Path, release: Release, merge_commit: str, required=("check",), *,
-    authorized: bool = False, runner=_workflow_runs,
+    authorized: bool = False, runner=workflow_runs,
 ) -> dict:
     if authorized is not True:
         return {"state": "await_authorization"}

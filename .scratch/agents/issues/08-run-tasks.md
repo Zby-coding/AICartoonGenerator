@@ -20,3 +20,36 @@ Checks: [["python","-B","-m","unittest","verify.test_agent_workflow"]]
 - [ ] 在临时仓库用可控进程覆盖并发、故障隔离、三次技术重试、预算暂停、状态查询、CI 失败及恢复。
 
 ## Comments
+
+## Implementation Report
+
+- 分支：`codex/agent/08-run-tasks`，开工基线 `ebd743f4273c166d1a9b861bc942f35d83f5124e`，实现提交 `23e44b37ef582b0938a41d2a5207af885cf02326`。
+- 在任务分支用 `git merge --no-edit integration/agent-workflow` 合入含 04 的 `8321ace8b6c9c3fb0cf7f5b49d28e44411317822`，合并提交 `f6f4f0b16e1fbfc68f4c317fd355d1655252a8c4`。
+- 变更文件：`scripts/agent.py`、`scripts/agent.json`、`scripts/agent_loop/workflow.py`、`scripts/agent_loop/publication.py`、`scripts/agent_loop/delivery.py`、`verify/test_agent_workflow.py`；本卡仅追加报告。
+- 最小实现：复用 02 的卡片与依赖、03 的报告和审查协议、05 的进程日志、06 的 SQLite 领取与预算、07 的交接及发布核验。调度和发布分开，复用 `delivery.workflow_runs(..., command=...)` 注入 gh 前缀，未另写 CI 查询器。
+- 文档：见本卡[用法与权限](#用法与权限)和[验证记录](#验证记录)。
+- 音视频：本卡只调度进程和验证提交。视频锁回归使用替身，未生成、配音或导出媒体，无可比较的实际耗时、画质、音质及同步数据。
+- 风险与边界：macOS 验证；Windows、真实 Agent 登录与自动审批、远端发布及真实 CI 未实测。没有调用付费模型或推送项目远端。独立审阅交集成分支处理。
+
+### 用法与权限
+
+在任一工作树的仓库根目录使用 Python 3.10+，`TARGET` 为已提交的单卡、任务目录或规格路径，含空格时加引号。单卡和批次共享记录。命令向 stdout 写 JSON，进度与报告位置发往 stderr。
+
+```text
+python -B scripts/agent.py check|run TARGET [--base-ref master] [--state-dir DIR] [--config FILE] [--max-rounds N] [--publish]
+python -B scripts/agent.py status|pause|resume|retry|stop|report [BATCH] [--state-dir DIR]
+```
+
+- 先用 `check` 只读预检，不建库、日志或工作树，不启动 Agent。只对可信基线执行 `run`：授权该批次实现、执行已提交卡头 Checks 的 argv 和 Claude 只读审查。每轮在卡尾标明唯一的 `Branch:` 与 `Commit:`（或分支、实现提交），后者指本轮实现 SHA，不是报告提交。补报告只能引用已经固定的实现。
+- 默认实现和审查各 2 个并发。Codex 使用 `exec --json --approve-for-me`，前提是本机 CLI 和组织策略允许自动审查。关联工作树的 Git 元数据可能只读，仅要求为本卡精确的 `git add -- 路径` 和 `git commit -m 消息` 请求审批；不可用或拒绝时保留分支、树及日志，交人工核实，不放宽沙箱或跳过审批。
+- 不带 `--publish` 时止于批准；在同一状态目录对原目标再次 `run ... --publish` 可接续已批准的交接，不覆盖卡头更严限制。发布要求干净主线与 origin 同步，串行整合、合并及推送。必要 CI 等待或失败时保持发布栅栏，`resume` 只读复查该 SHA；有发布授权的原卡仍失败时用 `retry` 重开修复。无归属的旧报告或缺 SHA 的批准交 Claude 核实。
+- 公共配置取固定基线的 `scripts/agent.json`。状态默认为 Git common dir 所属仓库的同级 `<仓库名>-agent-state`，本机覆盖用其中的 `config.json` 或仓库外的 `--config FILE`。仅在可信本机配置中给 `commands.codex/claude/gh` 传 argv 数组替身，勿放密钥。模型与强度按卡片、`models.implementation/review/release`、`models.default` 取值，可用 `allowedModels` 限制模型，`budget` 支持 `task_tokens/batch_tokens/task_usd/batch_usd`。
+- 省略批次 ID 使用最近批次；`status` 只读，`pause` 和 `stop` 停止新调度并保留现场，`resume` 核实检查点和在途进程后继续，`report` 从记录生成 `DIR/BATCH/report.md` 和 `result.json`。关注各卡 `phase`，仅 `done` 表示已通过必要主线 CI。
+
+### 验证记录
+
+- 先用临时 Git、裸库及假进程复现：错误分支、全零 SHA、重复 SHA 字段、沿用前轮 SHA 和补报告错引基线均误获批准；两张历史卡在新状态目录等待 CI 时互相阻塞。修复后错报不送审，中文短 SHA 可核实，两个历史栅栏在 CI 成功后均解除，连续两次恢复未重发或重审。
+- `python3.12 -B -m unittest verify.test_agent_workflow`：合入前 32 项通过（76.264 秒）；合入后 32 项通过（81.465 秒），均退出 0。卡头的 `python` 在本机用 Python 3.12.15 等价执行。
+- `python3.12 -B -m unittest verify.test_agent_tickets verify.test_agent_review verify.test_agent_commands verify.test_agent_state verify.test_agent_delivery verify.test_agent_loop verify.test_agent_video_lock`：120 项，97 通过，23 项 Windows PowerShell 专属跳过，退出 0（27.937 秒）。
+- 从本地 `master@931e677ef7c5621071dd24a1235f0d30b952238d` 用 `git clone --no-hardlinks` 建隔离裸库和克隆，模拟必要 CI 成功，逐卡执行 `check`、`run` 和两次 `resume`。agents 01、studio-ui 01、P2.4 04 的历史可核验（`done`）；P2.4 01～03 无已审 SHA（`manual`）。六卡共 0 次模型调用，克隆干净，未建任务分支。
+- 五个改动的 Python 文件通过 `ast.parse(..., feature_version=(3, 10))`；`git diff --check`、`git diff --cached --check`、`git diff --check integration/agent-workflow HEAD`、`git merge-base --is-ancestor integration/agent-workflow HEAD` 均退出 0。

@@ -1,0 +1,6 @@
+{
+  "concurrency": {"implementation": 2, "review": 2, "release": 1},
+  "review": {"initialRounds": 3, "extensionRounds": 2, "maxRounds": 10, "stalledRounds": 2},
+  "technicalRetries": 3,
+  "usageTracking": true
+}
