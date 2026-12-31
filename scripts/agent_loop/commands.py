@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -117,14 +118,18 @@ def _job(record, *, create=False):
     if os.name == "posix" and name is None:
         yield None
         return
-    if os.name != "nt" or not isinstance(name, str) or not name:
+    if os.name != "nt" or not isinstance(name, str) or not re.fullmatch(r"agent-loop-[0-9a-f]{32}", name):
         raise UnsafeProcessError("Cannot verify this process tree on the current system")
     if create:
         handle = kernel.CreateJobObjectW(None, name)
     else:
         handle = kernel.OpenJobObjectW(JOB_OBJECT_QUERY, False, name)
     if not handle:
-        raise ctypes.WinError(ctypes.get_last_error())
+        error = ctypes.get_last_error()
+        if not create and error == 2:
+            yield None
+            return
+        raise ctypes.WinError(error)
     try:
         yield HANDLE(handle)
     finally:
@@ -132,7 +137,9 @@ def _job(record, *, create=False):
 
 
 def _running(pid, job):
-    if job is not None:
+    if os.name == "nt":
+        if job is None:
+            return False
         info = _Accounting()
         if not kernel.QueryInformationJobObject(
             job, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, ctypes.byref(info), ctypes.sizeof(info), None
@@ -144,6 +151,29 @@ def _running(pid, job):
     except ProcessLookupError:
         return False
     return True
+
+
+def process_exited(pid: int) -> bool:
+    if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
+        return False
+    if os.name == "nt":
+        import _winapi
+
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except OSError as error:
+            return error.winerror == 87
+        try:
+            return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_OBJECT_0
+        finally:
+            _winapi.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def active(log: Path) -> bool:
@@ -162,12 +192,7 @@ def active(log: Path) -> bool:
         raise UnsafeProcessError(f"Missing or invalid PID in {log}.json")
     try:
         with _job(record) as job:
-            if job is not None or _running(pid, job):
-                return True
-            os.kill(pid, 0)
-            return True
-    except ProcessLookupError:
-        return False
+            return _running(pid, job) or not process_exited(pid)
     except (OSError, OverflowError) as error:
         raise UnsafeProcessError(f"Cannot check process {pid}: {error}") from error
 

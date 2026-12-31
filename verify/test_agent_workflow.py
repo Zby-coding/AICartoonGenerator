@@ -25,6 +25,22 @@ import time
 
 role, directory, *args = sys.argv[1:]
 directory = Path(directory)
+
+def hold_after(stage):
+    if os.environ.get("HOLD_AFTER") != stage:
+        return
+    (directory / "reached").touch()
+    deadline = time.monotonic() + 20
+    while not (directory / "continue").exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError(stage)
+        time.sleep(0.02)
+    (directory / "released").touch()
+
+if role == "handoff":
+    hold_after(role)
+    raise SystemExit
+
 if role == "gh":
     commit = next(item.split("=")[1] for item in args if item.startswith("head_sha="))
     conclusion = (directory / "ci").read_text().strip()
@@ -38,7 +54,9 @@ if role == "gh":
         "run_attempt": 1, "status": "in_progress" if conclusion == "pending" else "completed",
         "conclusion": conclusion,
     }
-    print(json.dumps([{"total_count": 1, "workflow_runs": [workflow]}]))
+    print(json.dumps([{"total_count": 1, "workflow_runs": [workflow]}]), flush=True)
+    if conclusion == "pending":
+        hold_after("ci")
     raise SystemExit
 prompt = sys.stdin.read()
 ticket = next(line[8:] for line in prompt.splitlines() if line.startswith("Ticket: "))
@@ -74,6 +92,7 @@ if role == "codex":
         path.write_text(path.read_text() + "!" if path.exists() else "ok")
         git("add", "--", str(path))
         git("commit", "-qm", "Implement task")
+        hold_after("implementation")
         if partial:
             raise SystemExit(1)
     commit = git("rev-parse", "HEAD")
@@ -91,7 +110,8 @@ if role == "codex":
     elif mode == "chinese":
         base = git("rev-parse", "HEAD^")
         identity = f"- 分支 `{branch}`，开工基线 `{base}`，实现提交为 `{commit[:12]}`。"
-    with Path(ticket).open("a", encoding="utf-8") as card:
+    newline = "\r\n" if os.environ.get("REPORT_CRLF") == "1" else "\n"
+    with Path(ticket).open("a", encoding="utf-8", newline=newline) as card:
         card.write(f"""
 ## Implementation Report
 {identity}
@@ -120,6 +140,7 @@ elif "plan" not in args:
             (directory / "ci").write_text("success")
     elif action == "push":
         git("push", "origin", "master")
+        hold_after("push")
         if mode == "interrupt-push":
             print("connection lost", file=sys.stderr)
             raise SystemExit(1)
@@ -156,7 +177,7 @@ AGENT_LOOP_VERDICT: CHANGES_REQUESTED"""
 '''
 
 
-class WorkflowTests(unittest.TestCase):
+class WorkflowFixture(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory(prefix="调度 验证 ")
         self.addCleanup(temporary.cleanup)
@@ -173,10 +194,10 @@ class WorkflowTests(unittest.TestCase):
         self.git("config", "core.hooksPath", ".git/hooks")
         self.git("config", "commit.gpgsign", "false")
         self.git("config", "core.autocrlf", "false")
-        fake = self.directory / "替身 agent.py"
-        fake.write_text(AGENT, encoding="utf-8")
+        self.fake = self.directory / "替身 agent.py"
+        self.fake.write_text(AGENT, encoding="utf-8")
         self.settings = {"commands": {
-            role: [sys.executable, "-B", str(fake), role, str(self.directory)]
+            role: [sys.executable, "-B", str(self.fake), role, str(self.directory)]
             for role in ("codex", "claude", "gh")
         }}
 
@@ -219,10 +240,12 @@ class WorkflowTests(unittest.TestCase):
 
     def invoke(self, action, *args, code=0, cwd=None):
         result = subprocess.run(self.command(action, *args), cwd=cwd or self.root, env=self.env,
-                                encoding="utf-8", capture_output=True, timeout=45)
+                                encoding="utf-8", capture_output=True, timeout=180 if os.name == "nt" else 45)
         self.assertEqual(result.returncode, code, result.stderr + result.stdout[:1000])
         return json.loads(result.stdout)
 
+
+class WorkflowTests(WorkflowFixture):
     def test_check_reads_pinned_tasks_without_creating_state_or_running_commands(self):
         self.ticket(FIRST)
         self.ticket(SECOND, "**Blocked by:** 01")

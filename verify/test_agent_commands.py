@@ -221,11 +221,13 @@ subprocess.Popen([sys.executable, '-B', '-c', 'import time; time.sleep(1)'],
             self.emit("retry")
         self.assertEqual(self.read("json"), started)
 
-    @unittest.skipUnless(os.name == "posix", "POSIX PID and process group can differ")
     def test_recovery_checks_the_recorded_pid_even_if_the_group_is_absent(self):
-        self.log.parent.mkdir()
+        self.emit("finished")
+        record = json.loads(self.read("json"))
+        del record["finished_at"]
         argv = [sys.executable, "-B", "-c", "import sys; sys.stdin.read()"]
         with subprocess.Popen(argv, stdin=subprocess.PIPE) as process:
-            Path(f"{self.log}.json").write_text(json.dumps({"pid": process.pid}), encoding="utf-8")
+            record["pid"] = process.pid
+            Path(f"{self.log}.json").write_text(json.dumps(record), encoding="utf-8")
             self.assertTrue(commands.active(self.log))
         self.assertFalse(commands.active(self.log))
