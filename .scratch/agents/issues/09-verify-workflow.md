@@ -72,3 +72,22 @@ Checks: [["python","-B","-m","unittest","verify.test_agent_acceptance"]]
 - Documentation: 见[协作手册](../../../docs/agents/collaboration.md)。经授权用 `agent check CARD --publish` 预检和 `agent run CARD --publish` 启动，`agent status BATCH` 查看待核验记录，`agent resume BATCH` 复核现场，确认失败后 `agent retry BATCH` 串行修复。模型使用授权配置，不写入命令前缀。
 - Media: 不涉及视频生成、配音、合成或导出，不适用耗时、质量和音画同步测量。
 - Risks: 仅使用临时仓库、本地裸库、假 CLI 和模拟 CI。未实跑 Windows、真实模型、远端发布、托管 CI 或 GPU；整套 Agent 与全仓回归及正式审批由上层处理。
+
+## Implementation Report
+
+- Branch: codex/agent/09-verify-workflow
+- Commit: 9fe0c6ac109e94207795de7e63c0fdb3871a42da
+- 第四轮基线：本任务分支快进至本地 `integration/agent-workflow` 的 `f5c6047eaa8bdbc7f8027d760311064ba9da96ed`。按本地 Spec 与 Standards 复审去重后的七项问题先复现再修复，保留原卡及前三轮报告。
+- Changed files: `scripts/agent.py`、`scripts/agent_loop/{delivery,publication,review,workflow}.py`、`verify/test_agent_{acceptance,workflow}.py`、`docs/agents/collaboration.md`。
+- 补证与交付：复现普通卡追加补证后，空状态预检另一版本卡漏查原合并。逐笔验证单父、仅原卡、原文不变且只追加一份无裁决的报告；沿用原交接和实际合并 SHA 查询 CI。待定时不发布，成功后接续；普通提交不替代交付，篡改原文后补证仍阻塞。
+- 重新授权：复现旧批次发现同卡新交付失败后无法修复。新交付不沿用旧授权或旧树归属；显式授权时核对路径、分支、原文、卡头许可、已审提交、交接及合并提交，为该卡固定新版本。复验新旧两个状态目录先后在同一分支完成修复，重复恢复无重复发布。
+- 排队修复：复现 01 修复时 02 已转绿仍重开。现在拿到发布权后、建树前复查该卡精确 CI。转绿沿用原交付；另用临时夹具复验此时转待定也不建树，转绿后不重开或发布 02。
+- 依赖：复现 01 依赖 02 且均失败时先重开 01 导致停滞。按已完成依赖筛选后再按编号串行修复，实测先 02 后 01，重复 retry 无额外动作。
+- 中断隔离：复现日志 SHA 与意图不符使整批恢复退出。已退出命令的冲突只将该卡转人工，保留检查点、意图、日志及既有发布限制；独立 02 正常交付，连续恢复两次一致。活跃或无法核实的原执行者不被接管。
+- 旧清理检查点：按同一合并 SHA 的清理意图和日志去重恢复旧计数，不计其他交付。复现旧记录已失败一次、第二次后验 CI 待定再转绿仍调用第三次；修正后 `technicalRetries=1` 含首次只调用两次，耗尽转人工。
+- 临时 Git 故障：在清理中断及补证后分别模拟 `git log` 和 `git show` 超时。证据未明时保留原授权、清理进度和意图，暂停发布；恢复查询并核实同一交付后完成核对，清理未重复。
+- Checks run: macOS Python 3.10.22 `python3.10 -B -X utf8 -m unittest verify.test_agent_acceptance verify.test_agent_workflow verify.test_agent_delivery verify.test_agent_review` 共 124 项全部通过，0 失败、0 错误、0 跳过。手册 7 个相对链接、示例卡及配置、检查入口、命令和五标签校验通过；`git diff --check`、`git diff --cached --check` 和相对基线的差异检查通过。
+- Minimality: 复用原卡追加与审查结构校验、Git 交接证据、CI 核验、依赖表达式、既有意图和临时 Git 夹具，不新增依赖、命令或数据库表，不修改业务逻辑。
+- Documentation: 见[协作手册](../../../docs/agents/collaboration.md)。用 `agent status BATCH` 检查阶段及待核验证据，恢复访问后 `agent resume BATCH`。原单卡批次发现新交付失败时，获授权后执行 `agent run CARD --publish` 重新固定该卡，再用 `agent retry BATCH` 修复仍失败且依赖满足的卡。
+- Media: 本轮只改任务控制器、文档和离线测试，不涉及视频生成、配音、合成或导出，速度、质量及音画同步测量不适用。
+- Risks: 仅使用临时仓库、本地裸库、假 CLI 和模拟 CI；未实跑 Windows、真实模型审批、外部远端、托管 CI 或 GPU。完整回归、正式审查、集成和推送由上层处理。
