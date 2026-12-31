@@ -19,3 +19,42 @@ Checks: [["python","-B","-m","unittest","verify.test_agent_video_lock"]]
 - [ ] 用两个进程和不同工作树验证等待、退出后释放和异常结束可接管。使用临时目录验证互斥，单独说明真实媒体证据范围。
 
 ## Comments
+
+## Implementation Report
+
+- 分支 `codex/agent/04-lock-video`，开工基线 `12766eabd1f2b694b8d73340a27c6dc28406496b`，实现提交 `d48bc7dc0da43dcbfec552ab8f1f7294b0f9bbef`。
+- 集成分支 `integration/agent-workflow` 的 `55ffecad25182f97d3d43b2190190683600a2dcb` 已合入任务分支，合并提交 `5b6b0e5b334c81ced402af2fae5b3d01b874a589`。
+- 变更文件包括 `backend/manai/batch_lock.py`、`backend/manai/pipeline.py`、`verify/test_agent_video_lock.py` 及本卡。
+- 最小实现：复用 `exclusive` 的系统文件锁和等待逻辑。视频进程只读打开同一个持久文件，关闭句柄或进程终止时由系统释放锁。按交接的直接入口范围，在 `pipeline.generate` 补上 Wan 视频提交至等待结束这一段的互斥。
+- 文档：见本卡[用法与复验](#用法与复验)，含入口、机器共享路径和检查命令。
+- 音视频：本轮验证进程互斥，ComfyUI 边界使用本地替身，未启动真实模型、配音或导出。生成、配音、导出耗时及画质、声音、字幕、音画同步均无实测数据。
+- 风险与边界：本机实测 macOS arm64、Python 3.12.15，Windows 和跨系统账号访问权限待实机验证。独立 ComfyUI 在客户端异常退出后可能仍有在途任务，接管前按 Q20 核对服务队列。
+
+### 用法与复验
+
+进入视频推理前使用 `with video_worker(base):`。保留 `base` 调用参数，macOS 共用 `/tmp/manai-video-worker.lock`，Windows 共用 `%PROGRAMDATA%\ManAI\video-worker.lock`。每个验收目录仍用 `exclusive(path)`，同一路径重复领取即报占用。
+
+- `rg video_worker backend/manai` 核对工作台 `local_video`、单镜 Wan `embedded_probe`、H3 `h3_probe` 以及 `run`、`redo` 共用的 `pipeline` 视频阶段。
+- 测试结果：在仓库根目录执行 `python3.12 -B -m unittest verify.test_agent_video_lock`。首次跨工作树测试出现 `Two video workers entered together`，退出码 1。补测独立 ComfyUI 时同样复现提前提交，退出码 1。修复后及整合后各 5 项通过、0 跳过，退出码 0。
+- 两个真实子进程分别加载临时工作树内的后端包，各用独立工作目录及 `TMPDIR`、`TEMP`、`TMP`。覆盖正常退出、强制终止后接管、Wan 提交前等待、等待服务期间持锁和验收目录隔离。
+- `git diff --check`、`git diff --cached --check`、`git diff --check integration/agent-workflow HEAD` 和 `git merge-base --is-ancestor integration/agent-workflow HEAD` 均退出 0。
+
+## Implementation Report · 第二轮
+
+- 分支 `codex/agent/04-lock-video`，开工基线 `12766eabd1f2b694b8d73340a27c6dc28406496b`，本轮实现提交 `1a4206b545f3dcef1b2dcec83656f67aa1447a0c`。
+- `git merge --no-edit integration/agent-workflow` 将 `ebd743f4273c166d1a9b861bc942f35d83f5124e` 合入任务分支，合并提交 `ed6ec760611512ead102a861fb829fcf216ae905`，退出 0。
+- 变更文件：`backend/manai/batch_lock.py`、`backend/manai/pipeline.py`、`verify/test_agent_video_lock.py` 及本卡。
+- 最小实现：复用机级锁和 ComfyUI 现有终态。仅外部视频提交前持锁写入并同步待核验记录，取得 `prompt_id` 后追加同步。确认完成、执行失败或取消才自动清除；结果不明时所有视频入口拒绝接管。直接推理不留标记，进程退出即释放系统锁。
+- 文档：见本卡[外部视频任务核验与恢复](#外部视频任务核验与恢复)，含证据路径、恢复条件及复验命令。
+- 音视频：只验证调度互斥与异常恢复，未改变生成参数或媒体处理。使用真实本机子进程和离线服务替身，未运行模型、配音或导出，故无生成、配音、导出耗时或画质、声音、字幕、同步实测结论。
+- 风险与待决：按 Q20 补齐控制器退出后外部任务仍可能运行的保护，无其他范围变更。无法确认服务终态时须保持阻塞，不按时间或 PID 抢占。Windows 和跨系统账号访问权限未实机验证。
+
+### 外部视频任务核验与恢复
+
+1. 遇到 `Pending`，查看 macOS 的 `/tmp/manai-video-worker.pending` 或 Windows 的 `%PROGRAMDATA%\ManAI\video-worker.pending`。核对原进程 `pid`、服务 `port`、`client_id`、`workflow` 和已取得的 `prompt_id`。没有任务号不代表提交失败。
+2. 核对对应 ComfyUI 的队列、历史记录，必要时查服务日志。只有确认原客户端已停止，且任务已经结束、已取消或从未受理，才可恢复。证据不足时保留标记，不要删除锁文件。
+3. 在仓库根目录将下列命令中的占位值换为核实过的客户端 ID：`python -B -c "from backend.manai.batch_lock import clear_verified_video; clear_verified_video('核对过的client_id')"`。该操作不会取消任务；锁仍占用或 ID 不匹配时会拒绝清除，请重新核验。
+
+- 测试结果：`python3.12 -B -m unittest verify.test_agent_video_lock` 先复现提交未知后直接入口误接管、超时缺少任务号及恢复证据不足。修复后和合入集成后在 macOS arm64、Python 3.12.15 均为 12 项通过、0 跳过，退出 0。用户另行确认 Python 3.10 的 12 项通过。
+- 每组测试隔离机级路径；真实子进程分别验证直接进程被杀后可接管、服务客户端被杀后等待者仍被拦截。另测未知提交、超时禁止重投、恢复时的锁和身份检查、已确认终态、图片及验收目录隔离。
+- `git diff --check`、`git diff --cached --check`、`git diff --check integration/agent-workflow HEAD`、`git merge-base --is-ancestor integration/agent-workflow HEAD` 均退出 0。
