@@ -20,3 +20,24 @@ Checks: [["python","-B","-m","unittest","verify.test_agent_state"]]
 - [ ] 调用用量可去重，预算达到后停止新调用。导出状态与 Markdown、JSON 报告，数据缺失显示未知。
 
 ## Comments
+
+## Implementation Report
+
+- 分支：`codex/agent/06-track-tasks`，开工基线 `342316bf4138d19918e147e959d4c5b4ba81f2a5`。
+- 实现提交：`cf2785252f649424139c392f181c03b371368313`。已在任务分支合入 `integration/agent-workflow` 的 `55ffecad25182f97d3d43b2190190683600a2dcb`，合并提交 `fba192125e0f01e43ae32b9f0eb58b19484c57a6`。
+- 变更文件：`scripts/agent_loop/state.py`、`verify/test_agent_state.py`，本卡追加用法和证据。
+- 验证结果：首次运行缺少 `scripts.agent_loop.state`。随后分别复现并发额度为 2 时 8 次领取均成功、不同卡同时发布、重复批次掩盖旧检查点等问题。macOS Python 3.12.15 运行 `python3.12 -B -m unittest verify.test_agent_state`，提交前 12 项通过（0.633 秒），合入后 12 项通过（0.530 秒）。`git diff --check`、`git diff --cached --check`、`git diff --check integration/agent-workflow HEAD` 均退出 0。两个 Python 文件通过 3.10 语法解析。
+- 最小实现：沿用任务字典、调用用量键和单卡结果字段。标准库 SQLite 短事务同时核对任务、持有者、额度、资源与发布条件，调用按批次、卡路径及调用 ID 去重。测试使用临时目录、线程和实际退出的本地 Python 子进程。
+- 文档：见[本卡用法与核验](#用法与核验)，包括调度端的恢复与发布约定。
+- 音视频：不适用。此次仅保存调度状态、计量和报告，未执行素材生成、配音、合成或导出，没有媒体速度、画质、音质和同步变化可测。
+- 风险与待决：Windows 持有者核验待 Windows 环境实跑。调用端负责核实外部操作、进程树及对应提交的 CI。独立审阅由上层在集成分支执行，待审。
+
+### 用法与核验
+
+同一仓库各工作树共用一个仓库外目录。预检用 `Store(directory, readonly=True)`，空库 `latest()` 返回空字符串，`prior(path)` 返回 `None`，首次查询不落盘。已有记录时 `prior` 返回任务字段及 `batch_id`，占用中包含 `owner`、`pid`、`node`、`stage`、`resources` 与 `claimed_at`。未交付的已领卡按原批次接续。
+
+调度用 `Store(directory).create(batch_id, info, tasks)` 保存配置、授权和初始阶段。共享同一个 Store 实例调用 `claim(batch_id, path, stage, resources, limit)`，成功后用 `save(batch_id, path, **changes)` 分别保存意图和结果，再 `release(batch_id, path)`。核实进程树后才用 `recover(batch_id, path)` 回收已退出的持有者，存活或归属不明时抛出 `RuntimeError`。`control` 接受 `pause`、`stop`、`run`，`read` 读取同一快照。
+
+发布阶段传 `stage="release"`。用相同的 `info.root` 和 `info.target` 标识主线，在释放执行权前保存 `release_pending=True`。CI 等待或失败时保留该标记，原卡继续查询或修复，必要 CI 通过后保存 `release_pending=False`。其他卡仍可实施、测试和审查。
+
+每次调用结束后用 `record(batch_id, path, call_id, role, usage, seconds)` 入账。新调用前检查 `budget_reached(batch_id, path, limits)` 的 `task_tokens`、`batch_tokens`、`task_usd`、`batch_usd`，按已知输入加输出及已知费用判定，缓存单列。保存有效审查的 `rounds` 与 `verdict` 供统计使用。`report(batch_id)` 返回快照、`usage`、`stage_seconds`、`progress` 和 `review`，写入 `<directory>/<batch_id>/report.md` 和 `result.json`。缺失计量显示“未知”或 `null`。重跑卡头测试可核对并发、恢复、预算、发布栅栏与两种导出。
