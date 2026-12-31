@@ -1,5 +1,5 @@
 """单机、单镜、串行执行。每次尝试使用单独的目录，重做保留历史。"""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import json
 import os
@@ -8,6 +8,7 @@ import tempfile
 import time
 from uuid import uuid4
 
+from .batch_lock import video_worker
 from .comfy import Cancelled, Comfy, GenerationError, Pending, resolve_models
 from .graphs import FRAMES, STAGES, make_graph, prompts
 from .media import check_encoder, encode, verify_image
@@ -84,22 +85,50 @@ def collect(api, record, spec, folder, attempt):
         raise GenerationError(str(exc)) from exc
 
 
+def _record_video_job(evidence, **fields):
+    for key, value in fields.items():
+        evidence.write(f"{key}={value}\n")
+    evidence.flush()
+    os.fsync(evidence.fileno())
+
+
+@contextmanager
+def _comfy_video(api, folder):
+    with video_worker(folder) as pending:
+        try:
+            with pending.open("x", encoding="utf-8") as evidence:
+                _record_video_job(evidence, pid=os.getpid(), port=api.port, client_id=api.client_id,
+                                  workflow=folder.resolve() / "workflow.json")
+                yield evidence
+        except Pending as exc:
+            raise Pending(f"{exc}，视频任务待核验，详见 {pending}") from exc
+        except (Cancelled, GenerationError):
+            pending.unlink()
+            raise
+        else:
+            pending.unlink()
+
+
 def generate(api, spec, folder, source, attempt, timeout, checkpoint):
     image = api.upload(source) if source else None
     graph = make_graph(spec, attempt["stage"], attempt["seed"], image,
                        prefix=f"manai/{uuid4().hex}/{attempt['stage']}")
     save(folder / "workflow.json", graph)
-    submitted = time.monotonic()
-    attempt["prompt_id"] = api.submit(graph)
-    checkpoint()
-    print(f"  ComfyUI {attempt['prompt_id']}", flush=True)
-    try:
-        result = api.wait(attempt["prompt_id"], timeout)
-    except GenerationError as exc:
-        attempt["server_execution_s"] = execution_seconds(exc.status)
-        raise
-    finally:
-        attempt["queue_and_execution_s"] = round(time.monotonic() - submitted, 3)
+    guard = _comfy_video(api, folder) if attempt["stage"] == "video" else nullcontext()
+    with guard as evidence:
+        submitted = time.monotonic()
+        attempt["prompt_id"] = api.submit(graph)
+        if evidence is not None:
+            _record_video_job(evidence, prompt_id=attempt["prompt_id"])
+        checkpoint()
+        print(f"  ComfyUI {attempt['prompt_id']}", flush=True)
+        try:
+            result = api.wait(attempt["prompt_id"], timeout)
+        except GenerationError as exc:
+            attempt["server_execution_s"] = execution_seconds(exc.status)
+            raise
+        finally:
+            attempt["queue_and_execution_s"] = round(time.monotonic() - submitted, 3)
     attempt["server_execution_s"] = execution_seconds(result["status"])
     return collect(api, result, spec, folder, attempt)
 
