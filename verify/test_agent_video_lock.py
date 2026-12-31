@@ -163,6 +163,39 @@ class AgentVideoLockTests(unittest.TestCase):
         return pipeline.generate(api, settings("纸鹤", "anime", 42), folder,
                                  folder / "board.png", attempt, 10, lambda: None)
 
+    def generate_over_http(self, *responses):
+        api = Comfy()
+        with (patch.object(api, "upload", return_value="board.png"),
+              patch("http.client.HTTPConnection") as http):
+            http.return_value.getresponse.side_effect = responses
+            self.generate_video(api)
+
+    def test_rejected_prompt_releases_video_without_retry(self):
+        response = Mock(status=400)
+        response.read.return_value = b'{"error":{"type":"prompt_outputs_failed_validation"}}'
+        with self.assertRaisesRegex(RuntimeError, "HTTP 400 /prompt .*prompt_outputs_failed_validation") as error:
+            self.generate_over_http(response)
+        self.assertNotIsInstance(error.exception, (GenerationError, Pending))
+        with batch_lock.video_worker(self.lock.parent):
+            self.assertFalse(self.pending.exists())
+
+    def test_prompt_server_error_keeps_video_pending(self):
+        with self.assertRaisesRegex(Pending, "HTTP 503"):
+            self.generate_over_http(Mock(status=503, read=Mock(return_value=b"")))
+        self.assertTrue(self.pending.exists())
+
+    def test_lost_submission_response_keeps_video_pending(self):
+        with self.assertRaisesRegex(Pending, "提交结果未知"):
+            self.generate_over_http(ConnectionResetError())
+        self.assertTrue(self.pending.exists())
+
+    def test_unconfirmed_execution_error_keeps_video_pending(self):
+        submitted = Mock(status=200, read=Mock(return_value=b'{"prompt_id":"wan"}'))
+        history = Mock(status=200, read=Mock(return_value=b'{"wan":{"status":{"status_str":"error"}}}'))
+        with self.assertRaisesRegex(RuntimeError, "执行未完成"):
+            self.generate_over_http(submitted, history)
+        self.assertIn("prompt_id=wan", self.pending.read_text(encoding="utf-8"))
+
     def test_unknown_submission_blocks_direct_inference(self):
         def interrupted_submit(graph):
             evidence = self.pending.read_text(encoding="utf-8")

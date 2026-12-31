@@ -9,6 +9,10 @@ from uuid import uuid4
 from .graphs import STAGES, make_graph
 
 
+class SubmissionRejected(RuntimeError):
+    """ComfyUI 已拒绝工作流，未入队，不自动重试。"""
+
+
 class GenerationError(RuntimeError):
     """服务端已明确报告执行失败，或已结束但产物不可用。"""
 
@@ -91,8 +95,10 @@ class Comfy:
             if response.status != 200:
                 if path == "/prompt" and response.status >= 500:
                     raise Pending(f"提交结果未知，HTTP {response.status}，请核对 ComfyUI 队列")
-                raise RuntimeError(f"ComfyUI HTTP {response.status} {path} "
-                                   + data.decode("utf-8", "replace")[:1600])
+                message = f"ComfyUI HTTP {response.status} {path} " + data.decode("utf-8", "replace")[:1600]
+                if path == "/prompt" and body is not None and response.status == 400:
+                    raise SubmissionRejected(message)
+                raise RuntimeError(message)
             return data
         except (OSError, http.client.HTTPException) as exc:
             raise ConnectionError(f"无法访问本机 ComfyUI 端口 {self.port} {path}，{exc}") from exc

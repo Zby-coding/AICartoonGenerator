@@ -58,3 +58,21 @@ Checks: [["python","-B","-m","unittest","verify.test_agent_video_lock"]]
 - 测试结果：`python3.12 -B -m unittest verify.test_agent_video_lock` 先复现提交未知后直接入口误接管、超时缺少任务号及恢复证据不足。修复后和合入集成后在 macOS arm64、Python 3.12.15 均为 12 项通过、0 跳过，退出 0。用户另行确认 Python 3.10 的 12 项通过。
 - 每组测试隔离机级路径；真实子进程分别验证直接进程被杀后可接管、服务客户端被杀后等待者仍被拦截。另测未知提交、超时禁止重投、恢复时的锁和身份检查、已确认终态、图片及验收目录隔离。
 - `git diff --check`、`git diff --cached --check`、`git diff --check integration/agent-workflow HEAD`、`git merge-base --is-ancestor integration/agent-workflow HEAD` 均退出 0。
+
+## Implementation Report · 第三轮
+
+- 分支 `codex/agent/04-lock-video`，原开工基线 `12766eabd1f2b694b8d73340a27c6dc28406496b`。确认原树干净后，`git merge --no-edit integration/agent-workflow` 快进至本轮基线 `8321ace8b6c9c3fb0cf7f5b49d28e44411317822`，退出 0。本轮实现提交 `91ffb59c1cd4fb459f6e77cfa1f9474165f03de6`。
+- 变更文件：`backend/manai/comfy.py`、`backend/manai/pipeline.py`、`verify/test_agent_video_lock.py` 及本卡。
+- 勘误：第二轮报告中“用户另行确认 Python 3.10 的 12 项通过”实际是主控 Codex 用 macOS Python 3.10 另行验证，非最终用户实机验收。
+- 最小实现：仅将 `POST /prompt` 的 HTTP 400 拒绝归为 `SubmissionRejected`，复用视频提交边界的终态清理逻辑。保留原错误详情，不触发生成失败自动重试，不捕获任意 `RuntimeError` 清除标记。
+- 文档：见本卡[工作流拒绝与复验](#工作流拒绝与复验)，结果不明时仍按[外部视频任务核验与恢复](#外部视频任务核验与恢复)处理。
+- 音视频：仅调整提交拒绝后的资源释放。使用隔离临时机级路径和离线 HTTP 替身，未调用外部服务、模型、配音或导出，无耗时、画质、声音、字幕及音画同步实测结论。
+- 风险与待决：HTTP 5xx、响应传输失败、等待超时或缺少明确终态仍保留证据并阻止接管。未更改其他 HTTP 状态的处理；Windows 未实机复验。
+
+### 工作流拒绝与复验
+
+收到 `ComfyUI HTTP 400 /prompt` 时，本次视频提交未受理，程序自动移除本次 `.pending`，其他视频入口可立即接管。按错误详情修正工作流后再提交，无需手动解锁。旧版本遗留的标记仍须先核验。
+
+- 测试结果：`python3.12 -B -m unittest verify.test_agent_video_lock.AgentVideoLockTests.test_rejected_prompt_releases_video_without_retry` 在修复前复现 `prompt_outputs_failed_validation` 后直接入口抛出 `Pending`，退出 1；修复后 1 项通过，退出 0。
+- 本轮在 macOS arm64 直接运行 `/private/tmp/agent-flow-931e677-python/cpython-3.10-macos-aarch64-none/bin/python3.10 -B -X utf8 -m unittest verify.test_agent_video_lock`（3.10.22）和 `python3.12 -B -m unittest verify.test_agent_video_lock`（3.12.15），各 16 项通过、0 跳过，均退出 0。新增用例覆盖 HTTP 400 拒绝、503、提交响应断连及缺少明确执行失败事件的历史记录。
+- `git diff --check`、`git diff --cached --check`、`git diff --check integration/agent-workflow HEAD`、`git merge-base --is-ancestor integration/agent-workflow HEAD` 均退出 0。
