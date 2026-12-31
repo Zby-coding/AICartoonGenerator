@@ -108,14 +108,17 @@ if role == "codex":
     elif mode == "duplicate-sha":
         identity += "\n- Commit: " + git("rev-parse", "HEAD^")
     elif mode == "stale-sha" and path.read_text() == "ok!":
-        identity = f"- 分支：{branch}，修复提交 " + git("rev-parse", "HEAD~2")
+        identity = f"- 分支：{branch}\n- 修复提交：" + git("rev-parse", "HEAD~2")
     elif mode == "partial-wrong":
         identity = identity.replace(commit, git("rev-parse", "HEAD^"))
     elif mode == "short-sha":
         identity = identity.replace(commit, commit[:12])
     elif mode == "chinese":
-        base = git("rev-parse", "HEAD^")
-        identity = f"- 分支 `{branch}`，开工基线 `{base}`，实现提交为 `{commit}`。"
+        identity = f"- 分支：{branch}\n- 实现提交：{commit}"
+    elif mode == "inline-fields":
+        identity = f"- Branch: {branch}, Commit: {commit}"
+    elif mode == "trailing-field":
+        identity += "，已完成"
     if mode in ("extra-code", "stale-parent"):
         path.write_text("unreported")
         git("add", "--", str(path))
@@ -155,11 +158,17 @@ elif "plan" not in args:
             (directory / "ci").write_text("success")
     elif action == "push":
         git("push", "origin", "master")
+        if mode == "pending-ci":
+            (directory / ("ci-" + git("rev-parse", "master"))).write_text("pending")
         hold_after("push")
         if mode == "interrupt-push":
             print("connection lost", file=sys.stderr)
             raise SystemExit(1)
     elif action == "cleanup":
+        if (directory / "pending-on-cleanup").exists():
+            (directory / "pending-on-cleanup").unlink()
+            (directory / "ci").write_text("pending")
+            raise SystemExit(1)
         if mode == "cleanup-fails":
             raise SystemExit(1)
         head = git("rev-parse", branch)
@@ -352,6 +361,24 @@ class WorkflowTests(WorkflowFixture):
         self.assertIn("missing-gh-for-test", after["tasks"][FIRST]["reason"])
         self.assertFalse(self.actions.exists())
 
+    def test_model_flags_cannot_bypass_role_configuration_in_local_prefixes(self):
+        self.ticket(FIRST)
+        self.commit()
+        for role, flags in (("claude", ["--model", "demo"]), ("codex", ["--model=demo"]),
+                            ("codex", ["-m", "demo"]), ("codex", ["-mdemo"]),
+                            ("codex", ["-c", 'model="demo"']), ("codex", ["--config=model=demo"]),
+                            ("codex", ["-cmodel = 'demo'"]), ("claude", ["--fallback-model=demo"])):
+            with self.subTest(role=role, flags=flags):
+                prefix = self.settings["commands"][role]
+                self.settings["commands"][role] = prefix + flags
+                try:
+                    self.assertIn("模型", self.invoke("check", FIRST, code=2)["error"])
+                finally:
+                    self.settings["commands"][role] = prefix
+        self.settings["commands"]["codex"].extend(["-c", "color=false"])
+        self.assertEqual(self.invoke("check", FIRST)["ready"], [FIRST])
+        self.assertFalse(self.state.exists())
+
     def test_committed_project_defaults_local_roles_and_task_model_permissions(self):
         project = self.root / "scripts" / "agent.json"
         project.parent.mkdir()
@@ -390,7 +417,7 @@ class WorkflowTests(WorkflowFixture):
 
     def test_report_binds_one_implementation_commit_to_this_branch_and_round(self):
         modes = ("wrong-branch", "wrong-sha", "duplicate-sha", "stale-sha", "partial-wrong",
-                 "chinese", "short-sha", "extra-code", "stale-parent")
+                 "chinese", "short-sha", "extra-code", "stale-parent", "inline-fields", "trailing-field")
         for index, mode in enumerate(modes, 1):
             path = f"{ISSUES}/{index:02}-{mode}.md"
             checks = None
@@ -802,6 +829,23 @@ class WorkflowTests(WorkflowFixture):
         self.assertEqual(self.invoke("retry")["usage"], result["usage"])
         self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push", "01 cleanup", "01 cleanup"])
 
+    def test_cleanup_attempts_survive_a_pending_ci_postcheck(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.remote("pending")
+        self.settings.update(technicalRetries=1, retryDelay=0)
+        self.env["TASK_01"] = "cleanup-fails"
+        pending = self.invoke("run", FIRST, "--publish")
+        self.git("push", "origin", pending["branch"])
+        (self.directory / "pending-on-cleanup").touch()
+        self.ci.write_text("success")
+        self.assertEqual(self.invoke("resume")["tasks"][FIRST]["phase"], "ci")
+        self.ci.write_text("success")
+        done = self.invoke("resume")["tasks"][FIRST]
+        self.assertEqual((done["phase"], done["cleanup"]), ("done", "manual"))
+        self.invoke("retry")
+        self.assertEqual(self.actions.read_text().splitlines().count("01 cleanup"), 2)
+
     def test_cleanup_failure_leaves_delivery_done_and_retry_only_checks_the_exact_task_ref(self):
         self.ticket(FIRST)
         self.commit()
@@ -899,6 +943,42 @@ class WorkflowTests(WorkflowFixture):
         first_ci.write_text("success")
         self.assertEqual(self.invoke("resume")["tasks"][SECOND]["phase"], "approved")
 
+    def test_whole_batch_follows_newer_delivery_without_extending_its_old_grant(self):
+        third = f"{ISSUES}/03-dependency.md"
+        self.ticket(FIRST)
+        self.ticket(SECOND, "Blocked by: 01 AND 03")
+        self.ticket(third, "Blocked by: 01")
+        self.env["TASK_03"] = "pending-ci"
+        self.commit()
+        self.remote()
+        batch = self.invoke("run", ISSUES, "--publish")
+        original = batch["tasks"][FIRST]
+        self.assertEqual(original["cleanup"], "absent")
+        self.assertEqual(batch["tasks"][SECOND]["phase"], "waiting")
+        self.git("worktree", "remove", original["worktree"])
+        (self.directory / ("ci-" + batch["tasks"][third]["merge_commit"])).write_text("success")
+        old_ci = self.directory / ("ci-" + original["merge_commit"])
+        old_ci.write_text("failure")
+        initial = self.state
+        self.state = self.directory / "repair"
+        self.invoke("run", FIRST, "--publish")
+        repaired = self.invoke("retry")["tasks"][FIRST]
+        self.assertEqual(repaired["phase"], "done", repaired.get("reason"))
+        self.assertNotEqual(repaired["merge_commit"], original["merge_commit"])
+        self.state = initial
+        old_ci.write_text("success")
+        new_ci = self.directory / ("ci-" + repaired["merge_commit"])
+        new_ci.write_text("failure")
+        failed = self.invoke("resume", batch["id"])["tasks"]
+        self.assertFalse(self.calls("02"))
+        self.assertEqual(failed[FIRST]["merge_commit"], repaired["merge_commit"])
+        self.assertEqual(failed[FIRST]["head_commit"], repaired["head_commit"])
+        self.assertFalse(failed[FIRST]["publish"])
+        self.assertEqual(failed[FIRST]["phase"], "reopened")
+        self.assertEqual(self.invoke("retry", batch["id"])["tasks"][SECOND]["phase"], "waiting")
+        new_ci.write_text("success")
+        self.assertEqual(self.invoke("resume", batch["id"])["tasks"][SECOND]["phase"], "done")
+
     def test_done_refresh_tracks_ci_without_repeating_delivery_or_cleanup(self):
         self.ticket(FIRST)
         self.commit()
@@ -913,6 +993,17 @@ class WorkflowTests(WorkflowFixture):
         self.assertEqual(len(self.calls()), 4)
         self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push"])
         self.assertEqual(self.git("rev-parse", "origin/" + delivered["branch"]), delivered["head_commit"])
+        with (self.root / FIRST).open("a", encoding="utf-8") as card:
+            card.write("\n## Unreviewed change\n")
+        self.commit()
+        self.git("push", "origin", "master")
+        for _ in range(2):
+            unknown = self.invoke("resume")["tasks"][FIRST]
+            self.assertEqual(unknown["phase"], "ci")
+            self.assertTrue(unknown["release_pending"])
+            self.assertFalse(unknown["publish"])
+            self.assertIsNone(unknown["ci"])
+        self.assertEqual(len(self.calls()), 4)
 
     def test_single_card_keeps_filtered_ci_fence_across_batches_and_query_errors(self):
         self.ticket(FIRST)
@@ -942,6 +1033,36 @@ class WorkflowTests(WorkflowFixture):
         self.assertEqual(result["tasks"][SECOND]["phase"], "done")
         self.assertEqual(self.invoke("resume", waiting["id"]), result)
         self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push", "02 merge", "02 push"])
+
+    def test_fresh_publish_waits_for_the_last_verified_delivery_in_another_directory(self):
+        version = "asset/docs/04-规格与任务/P8.9任务卡/02-test.md"
+        self.ticket(FIRST)
+        self.ticket(version, "Module: backup\nAction: verify-restore")
+        self.ticket(SECOND)
+        self.commit()
+        self.remote("pending")
+        for index, (previous, target) in enumerate(((FIRST, version), (version, SECOND))):
+            with self.subTest(target=target):
+                if index == 0:
+                    delivered = self.invoke("run", previous, "--publish")
+                merged = delivered["tasks"][previous]["merge_commit"]
+                self.assertEqual(delivered["tasks"][previous]["phase"], "ci")
+                unrelated = self.root / "notes"
+                unrelated.write_text(str(index))
+                current = self.commit()
+                self.git("push", "origin", "master")
+                (self.directory / ("ci-" + current)).write_text("offline")
+                self.state = self.directory / f"fresh-{index}"
+                plan = self.invoke("check", target, "--publish")
+                self.assertFalse(self.state.exists())
+                self.assertEqual(plan.get("mainline_pending", {}).get(previous, {}).get("merge_commit"), merged)
+                waiting = self.invoke("run", target, "--publish")
+                self.assertEqual(waiting["tasks"][target]["phase"], "approved")
+                self.assertEqual(list(waiting["tasks"]), [target])
+                (self.directory / ("ci-" + merged)).write_text("success")
+                delivered = self.invoke("resume")
+        self.assertEqual(self.actions.read_text().splitlines(),
+                         ["01 merge", "01 push", "02 merge", "02 push", "02 merge", "02 push"])
 
     def test_unavailable_history_is_not_a_free_publication_slot(self):
         self.ticket(FIRST)
@@ -1030,6 +1151,19 @@ class WorkflowTests(WorkflowFixture):
         self.assertEqual(fixed["worktree"], paused["worktree"])
         self.assertEqual(self.actions.read_text().splitlines().count("01 reopen"), 1)
 
+    def test_a_paused_repair_must_not_start_on_a_pending_rerun(self):
+        self.published_failure()
+        self.settings["budget"] = {"task_tokens": 0}
+        failed = self.invoke("run", FIRST, "--publish")
+        self.assertEqual(self.invoke("retry")["tasks"][FIRST]["phase"], "budget")
+        self.config.write_text('{"budget":{"task_tokens":100}}', encoding="utf-8")
+        self.ci.write_text("pending")
+        waiting = self.invoke("resume", failed["id"], "--config", self.config)
+        self.assertEqual(waiting["tasks"][FIRST]["phase"], "ci")
+        self.ci.write_text("success")
+        self.assertEqual(self.invoke("resume")["tasks"][FIRST]["phase"], "done")
+        self.assertNotIn("reopen", self.actions.read_text())
+
     def test_historical_repair_preserves_an_occupied_worktree_and_reports_why(self):
         original = self.published_failure()
         failed = self.invoke("run", FIRST, "--publish")
@@ -1058,6 +1192,62 @@ class WorkflowTests(WorkflowFixture):
         self.assertEqual(task["merge_commit"], original["merge_commit"])
         self.assertFalse(task["release_pending"])
         self.assertEqual(len(self.calls()), 4)
+
+    def historical_failures(self, other=SECOND):
+        self.ticket(FIRST)
+        self.ticket(other)
+        self.ticket(f"{ISSUES}/03-independent.md")
+        self.commit()
+        self.remote()
+        checks = []
+        for path in (FIRST, other):
+            delivered = self.invoke("run", path, "--publish")["tasks"][path]
+            self.git("worktree", "remove", delivered["worktree"])
+            checks.append(self.directory / ("ci-" + delivered["merge_commit"]))
+        for check in checks:
+            check.write_text("failure")
+        self.state = self.directory / "repairs"
+        return checks
+
+    def test_confirmed_historical_failures_repair_serially_without_unknown_ci_or_unrelated_release(self):
+        first, second = self.historical_failures()
+        failed = self.invoke("run", ISSUES, "--publish")
+        self.assertEqual([task["phase"] for task in failed["tasks"].values()], ["reopened", "reopened", "approved"])
+        second.write_text("pending")
+        waiting = self.invoke("retry")
+        self.assertEqual(waiting["tasks"][FIRST]["phase"], "reopened")
+        self.assertEqual(waiting["tasks"][SECOND]["phase"], "ci")
+        self.assertNotIn("reopen", self.actions.read_text())
+        second.write_text("failure")
+        self.assertEqual(self.invoke("resume")["tasks"][SECOND]["phase"], "reopened")
+        for _ in range(2):
+            result = self.invoke("retry")
+        self.assertEqual(result["progress"]["completed"], 2, result["tasks"][FIRST].get("reason"))
+        self.assertEqual(self.actions.read_text().splitlines()[4:],
+                         ["01 reopen", "01 merge", "01 push", "02 reopen", "02 merge", "02 push"])
+        self.assertEqual(first.read_text(), "failure")
+        self.assertEqual(self.invoke("resume")["progress"]["completed"], 3)
+
+    def test_historical_repairs_in_independent_batches_keep_non_failures_behind_the_gate(self):
+        version = "asset/docs/04-规格与任务/P8.9任务卡/02-test.md"
+        first, second = self.historical_failures(version)
+        first_batch = self.invoke("run", FIRST, "--publish")["id"]
+        second_batch = self.invoke("run", version, "--publish")["id"]
+        first.write_text("pending")
+        self.assertEqual(self.invoke("retry", second_batch)["tasks"][version]["phase"], "reopened")
+        first.write_text("failure")
+        unrelated = self.invoke("run", f"{ISSUES}/03-independent.md", "--publish")["id"]
+        second.write_text("offline")
+        self.assertEqual(self.invoke("retry", first_batch)["tasks"][FIRST]["phase"], "reopened")
+        self.assertNotIn("reopen", self.actions.read_text())
+        second.write_text("failure")
+        self.assertEqual(self.invoke("retry", first_batch)["tasks"][FIRST]["phase"], "done")
+        self.assertEqual(self.invoke("resume", unrelated)["progress"]["completed"], 0)
+        self.assertEqual(self.invoke("retry", second_batch)["tasks"][version]["phase"], "done")
+        self.assertEqual(self.invoke("resume", unrelated)["progress"]["completed"], 1)
+        self.assertEqual(self.actions.read_text().splitlines()[4:],
+                         ["01 reopen", "01 merge", "01 push", "02 reopen", "02 merge", "02 push",
+                          "03 integrate", "03 merge", "03 push"])
 
     def test_multiple_historical_ci_fences_allow_read_only_rechecks_on_resume(self):
         self.ticket(FIRST)

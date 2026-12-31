@@ -264,6 +264,11 @@ def load_tickets(root: Path, base: str, target: str) -> dict[str, Ticket]:
     return tickets
 
 
+def current_ticket(root: Path, base: str, path: str) -> Ticket | None:
+    ticket = load_tickets(root, base, path).get(PurePosixPath(path).name[:2])
+    return ticket if ticket and ticket.path == path else None
+
+
 def ordered(
     tickets: dict[str, Ticket], completed: set[str], candidates: dict[str, tuple[bool, float]]
 ) -> list[str]:

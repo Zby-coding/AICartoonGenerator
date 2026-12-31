@@ -48,8 +48,8 @@ def reported_commit(report, branch):
 
     def fields(label):
         return re.findall(
-            rf"(?im)(?:^|[,，;；。])[ \t]*(?:[-*][ \t]+)?(?:{label})"
-            r"(?:[ \t]*[:：为][ \t]*|[ \t]+)([^\s,，;；。]+)", text
+            rf"(?im)^[ \t]*(?:[-*][ \t]+)?(?:{label})"
+            r"(?:[ \t]*[:：为][ \t]*|[ \t]+)([^\r\n]*?)[ \t]*\r?$", text
         )
 
     if fields(r"(?:task )?branch|(?:任务|实现)?分支") != [branch]:
@@ -61,7 +61,7 @@ def reported_commit(report, branch):
 
 
 class Task:
-    def __init__(self, root: Path, store: Store, batch: dict, ticket: Ticket, retry: bool):
+    def __init__(self, root: Path, store: Store, batch: dict, ticket: Ticket):
         self.root = root
         self.store = store
         self.batch = batch["id"]
@@ -71,7 +71,6 @@ class Task:
         self.data = batch["tasks"][ticket.path]
         self.tree = Path(self.data["worktree"])
         self.previous = None
-        self.retry = retry
 
     def save(self, **changes):
         self.store.save(self.batch, self.ticket.path, **changes)
@@ -82,11 +81,13 @@ class Task:
         self.save(phase=phase, intent=None, reason=reason, retries=0, next_retry=None, since=time.time(), **changes)
 
     def failure(self, error):
+        phase = self.data["phase"]
         attempt = self.data.get("retries", 0) + 1
+        if phase == "done":
+            attempt = max(attempt, self.data.get("cleanup_attempts", 0))
         exhausted = attempt > self.config.get("technicalRetries", 3)
         delay = self.config.get("retryDelay", 1) * 2 ** (attempt - 1)
         retry_at = None if exhausted else time.time() + delay
-        phase = self.data["phase"]
         record = {"phase": phase, "attempt": attempt, "reason": str(error),
                   "next_retry": retry_at, "intent": self.data.get("intent")}
         print(f"{self.ticket.path} {phase} 尝试 {attempt} {error}", file=sys.stderr, flush=True)
@@ -137,8 +138,11 @@ class Task:
             raise BudgetReached("已达任务或批次预算，暂停新模型调用")
         log = Path(self.data["logs"]) / f"{role}-{uuid4().hex}"
         gate = self.data["release_pending"] or operation in ("merge", "push")
+        changes = {}
+        if operation == "cleanup":
+            changes["cleanup_attempts"] = self.data.get("cleanup_attempts", 0) + 1
         self.save(intent={"action": role, "log": str(log), "sha": sha, "argv": argv,
-                          "cwd": str(cwd), "operation": operation}, release_pending=gate)
+                          "cwd": str(cwd), "operation": operation}, release_pending=gate, **changes)
         timeout = self.config.get("timeouts", {}).get(self.data["stage"], 1800)
         result = commands.execute(argv, cwd, input_text=prompt, log=log, timeout=timeout, sha=sha)
         if role != "test":
@@ -200,7 +204,8 @@ class Task:
             prompt += f"\n仅处理下列待修问题：\n{self.data['feedback']}\n"
         if self.data.get("report_only"):
             prompt = (self.summary() + f"已有实现提交 {start}。仅补本轮 ## Implementation Report。"
-                      "按 docs/agents/collaboration.md 补齐证据，仅向原卡 ## Comments 追加并提交报告。"
+                      "按 docs/agents/collaboration.md 补齐证据，Branch: 和 Commit: 各独占一行，写完整实现 SHA。"
+                      "仅向原卡 ## Comments 追加并提交报告。"
                       "只为本卡 git add -- 和 git commit -m 请求审批，保留其他文件和分支。")
         prefix = self.config.get("commands", {}).get("codex", ["codex"])
         options = model_options(self.ticket, "implementation", self.config)
@@ -423,17 +428,32 @@ def retry_checkpoints(store, saved):
 def drive(root, store, batch_id, tickets, *, retry_paths=None, external=(), initial=False):
     started = time.time()
     saved = store.read(batch_id)
-    if retry_paths is None and any(task["owner"] for task in saved["tasks"].values()):
+    if any(task["owner"] for task in saved["tasks"].values()):
         recover_owners(store, saved)
         saved = store.read(batch_id)
+    repairable = {path for path in retry_paths or () if saved["tasks"][path]["phase"] == "reopened"}
     if not initial:
+        for ticket in tickets.values():
+            data = saved["tasks"].get(ticket.path)
+            if data and not data["owner"] and (data.get("intent") or {}).get("log"):
+                Task(root, store, saved, ticket).recover_call(data["intent"])
+        info = saved["info"]
+        latest = git(root, "rev-parse", f"refs/heads/{info['target']}")
         for path, data in saved["tasks"].items():
-            if data["phase"] == "done" and not data["owner"]:
-                observed = publication.observe_ci(root, saved["info"], data["merge_commit"])
-                if observed["release_pending"]:
-                    store.save(batch_id, path, polled=time.time(), **observed)
-                elif data.get("ci") != observed["ci"]:
-                    store.save(batch_id, path, ci=observed["ci"])
+            if data["owner"] or data["phase"] not in ("done", "ci", "reopened", "repair"):
+                continue
+            repair = data["phase"] == "repair" and not data.get("intent")
+            observed = publication.refresh_delivery(root, {**info, "base": latest}, path, data["merge_commit"],
+                                                    poll=data["phase"] == "done" or repair)
+            if repair and not observed.get("historical"):
+                if observed["phase"] == "reopened":
+                    repairable.add(path)
+                elif observed["phase"] == "done":
+                    observed["cleanup"] = publication.cleanup_after_ci(data)
+            if repair or observed.get("release_pending") or observed.get("historical"):
+                store.save(batch_id, path, polled=time.time() if observed["release_pending"] else 0, **observed)
+            elif observed and data.get("ci") != observed["ci"]:
+                store.save(batch_id, path, ci=observed["ci"])
     external = {number for number in external if number in tickets and tickets[number].path not in saved["tasks"]}
 
     def completed_tasks(batch):
@@ -449,6 +469,7 @@ def drive(root, store, batch_id, tickets, *, retry_paths=None, external=(), init
                 break
             candidates = {}
             deliveries = []
+            repairs = []
             completed = completed_tasks(batch)
             delays = []
             now = time.time()
@@ -468,6 +489,8 @@ def drive(root, store, batch_id, tickets, *, retry_paths=None, external=(), init
                 if data["phase"] == "approved" and not data["publish"]:
                     continue
                 if data.get("polled", 0) >= started:
+                    if data["phase"] == "reopened" and data["publish"] and ticket.path in repairable:
+                        repairs.append(number)
                     continue
                 if data["phase"] not in STAGES:
                     continue
@@ -479,17 +502,24 @@ def drive(root, store, batch_id, tickets, *, retry_paths=None, external=(), init
                 else:
                     candidates[number] = (bool(data.get("feedback")), now - data.get("since", now))
             limits = batch["info"]["config"]["concurrency"]
-            for number in deliveries + ordered(tickets, completed, candidates):
+            stages = deliveries + ordered(tickets, completed, candidates)
+            if not running and not any(batch["tasks"][tickets[number].path]["phase"] in ("ci", "reopened")
+                                       for number in stages):
+                stages.extend(sorted(repairs))
+            for number in stages:
                 ticket = tickets[number]
                 phase = batch["tasks"][ticket.path]["phase"]
-                stage, operation = STAGES[phase]
+                stage, operation = STAGES["repair" if number in repairs else phase]
                 if not store.claim(batch_id, ticket.path, stage, resources(ticket, stage), limits.get(stage, 1)):
                     continue
                 claimed = store.read(batch_id)
                 if claimed["tasks"][ticket.path]["phase"] != phase:
                     store.release(batch_id, ticket.path)
                     continue
-                task = Task(root, store, claimed, ticket, retry_paths is not None)
+                task = Task(root, store, claimed, ticket)
+                if number in repairs:
+                    repairable.remove(ticket.path)
+                    task.save(phase="repair", polled=0, reason="")
                 print(f"{batch_id} {ticket.path} {phase} round={task.data.get('rounds', 0)} "
                       f"pid={task.data['pid']} resources={task.data['resources']} elapsed={time.time()-started:.1f}s",
                       file=sys.stderr, flush=True)

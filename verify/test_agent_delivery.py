@@ -225,6 +225,16 @@ class DeliveryTests(unittest.TestCase):
                 if expected == "reopen":
                     self.assertEqual(result["checks"][".github/workflows/check.yml"], failed)
 
+    def test_repair_waits_for_all_required_ci_conclusions(self):
+        _, merged = self.publish()
+        failed = workflow(merged, conclusion="failure")
+        extra = workflow(merged, name="extra", workflow_id=8, id=21)
+        for other in ([], [dict(extra, status="in_progress")], [dict(extra, conclusion="cancelled")], [extra]):
+            with self.subTest(other=other):
+                status = delivery.ci_status(self.root, "master", merged, ["check", "extra"],
+                                            runner=lambda *_: [failed, *other])
+                self.assertEqual(status["state"], "reopen" if other == [extra] else "pending")
+
     def test_ci_rejects_side_branch_sha_and_ambiguous_or_incomplete_run_evidence(self):
         release, merged = self.publish()
         with self.assertRaises(ValueError):

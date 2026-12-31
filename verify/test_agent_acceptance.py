@@ -171,14 +171,22 @@ class AcceptanceTests(WorkflowFixture):
         self.assertEqual([call[0] for call in self.calls()], ["codex", "codex", "claude", "claude", "claude"])
 
     def test_restart_accounts_flushed_usage_before_another_model_call(self):
-        self.ticket(FIRST)
+        self.ticket(FIRST, "Publish: false")
+        self.ticket(SECOND, "Priority: 100")
         self.commit()
         self.remote()
+        dirt = self.root / "busy"
+        dirt.touch()
+        self.settings["concurrency"] = {"implementation": 1}
         self.settings["budget"] = {"batch_tokens": 10}
-        stopped = self.interrupt("usage")
+        stopped = self.interrupt("usage", "run", ISSUES, "--publish")
+        self.assertEqual(stopped["tasks"][SECOND]["phase"], "environment")
+        dirt.unlink()
         log = stopped["tasks"][FIRST]["intent"]["log"]
         self.assertNotIn("usage", json.loads(Path(log + ".json").read_text("utf-8")))
         result = self.invoke("resume", stopped["id"])
+        self.assertFalse(self.calls("02"))
+        self.assertEqual(result["tasks"][SECOND]["checkpoint"], "implementation")
         task = result["tasks"][FIRST]
         self.assertEqual(task["phase"], "budget")
         self.assertEqual(task["checkpoint"], "review")
@@ -205,6 +213,7 @@ class AcceptanceTests(WorkflowFixture):
         self.ci.write_text("success")
         done = self.invoke("resume", stopped["id"])
         self.assertEqual(done["tasks"][FIRST]["cleanup"], "absent")
+        self.assertEqual(done["tasks"][FIRST]["cleanup_attempts"], 1)
         self.assertEqual(self.invoke("resume", stopped["id"]), done)
         self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push", "01 cleanup"])
 

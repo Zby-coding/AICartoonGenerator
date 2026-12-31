@@ -53,3 +53,22 @@ Checks: [["python","-B","-m","unittest","verify.test_agent_acceptance"]]
 - Documentation: 见[协作手册](../../../docs/agents/collaboration.md)。先 `agent check CARD --publish`，获授权再 `agent run CARD --publish`。用 `agent status BATCH` 查看 `mainline_pending` 和失败原因；`agent resume BATCH` 复查，确认失败后用 `agent retry BATCH` 修复。预算暂停仅用 `agent resume BATCH --config FILE` 显式上调已触发的限额，不重载命令或授权。
 - Media: 本轮只改控制器、说明和离线回归，不涉及生成、配音、合成或导出；互斥测试不代表真实 GPU 耗时、画质、声音或音画同步测量。
 - Risks: 仅使用隔离本地仓库、假 CLI 和模拟 CI，未实跑 Windows、真实模型审批、远端发布或托管 CI。另一 Python 版本、全仓回归、正式审阅与集成由上层处理。
+
+## Implementation Report
+
+- Branch: codex/agent/09-verify-workflow
+- Commit: fa33d3426d2374188dddd79a540c7d358025e336
+- 复审基线：本任务分支快进至 `81c6b91ad79ef05f94733d8c23342038357d65a1`。只处理两轴复审的七项问题，保留原卡内容和前两轮报告。
+- Changed files: `scripts/agent.py`、`scripts/agent_loop/{delivery,publication,state,tickets,workflow}.py`、`verify/test_agent_{acceptance,delivery,workflow}.py`、`docs/agents/collaboration.md`。
+- 最新交付：复现旧合并转绿而同卡新合并失败仍领取下游。恢复先核对当前主线及远端的最新卡片变更，改用已验证的新交接与 CI，不继承旧发布授权。原卡已变但交接无法验证时保持等待。
+- 跨目录：空状态下先只读查找最近可验证的主线交付，复验普通卡到 P8.9 版本卡及反向场景。未决 CI 阻止新发布；无审批的普通提交不会被当成交付，不向未选择的卡扩权。
+- 多卡修复：复现两张失败卡相互阻塞及独立批次使用过期失败证据。先重查 CI，再按编号串行领取获授权的修复，其他卡保留可复查阶段。同主线跨批次保持互斥，缺失、进行中、取消或查询异常的必要检查均不视作确认失败。已测暂停修复后 CI 重跑及无关发布等待。
+- 预算恢复：复现 01 输出 10 Token 后中断、高优先级 02 先调用。调度前核对全批次已安全退出的调用，按调用 ID 去重补账；达到 10 Token 限额时 02 无新调用，已完成检查保留，不抢占活进程。
+- 清理上限：复现第一次清理未删引用且后验 CI 变为待定，转绿后累计清理三次。现在每次新调用登记一次 `cleanup_attempts`，不随 CI 轮询清零；`technicalRetries=1` 时最多两次，中断恢复不重复计次。
+- 模型授权：本机命令前缀禁止直接用 `--model`、`--model=…`、`-m`、`-c model=…` 等覆盖模型。保留正常包装器，已保存的命令在接续前也校验。
+- 报告格式：拒绝合写在一行的分支与实现 SHA 以及字段尾随说明，接受独立中文字段，历史审查格式不变。
+- Checks run: macOS Python 3.10.22 `python3.10 -B -X utf8 -m unittest verify.test_agent_acceptance verify.test_agent_workflow verify.test_agent_delivery verify.test_agent_state verify.test_agent_tickets verify.test_agent_review` 共 142 项全部通过（含 12 项本卡验收），0 跳过。手册 7 个相对链接、示例配置与卡片、命令和五标签核对通过；`git diff --check`、`git diff --cached --check` 与基线差异检查通过。
+- Minimality: 复用已有任务卡读取、Git 交接核验、SQLite 事务及调用去重、临时 Git 和假 CLI 夹具；只补交付证据核对、授权与调度边界，不增加依赖或修改业务模块。
+- Documentation: 见[协作手册](../../../docs/agents/collaboration.md)。经授权用 `agent check CARD --publish` 预检和 `agent run CARD --publish` 启动，`agent status BATCH` 查看待核验记录，`agent resume BATCH` 复核现场，确认失败后 `agent retry BATCH` 串行修复。模型使用授权配置，不写入命令前缀。
+- Media: 不涉及视频生成、配音、合成或导出，不适用耗时、质量和音画同步测量。
+- Risks: 仅使用临时仓库、本地裸库、假 CLI 和模拟 CI。未实跑 Windows、真实模型、远端发布、托管 CI 或 GPU；整套 Agent 与全仓回归及正式审批由上层处理。
