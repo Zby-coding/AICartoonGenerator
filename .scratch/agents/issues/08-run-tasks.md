@@ -53,3 +53,25 @@ python -B scripts/agent.py status|pause|resume|retry|stop|report [BATCH] [--stat
 - `python3.12 -B -m unittest verify.test_agent_tickets verify.test_agent_review verify.test_agent_commands verify.test_agent_state verify.test_agent_delivery verify.test_agent_loop verify.test_agent_video_lock`：120 项，97 通过，23 项 Windows PowerShell 专属跳过，退出 0（27.937 秒）。
 - 从本地 `master@931e677ef7c5621071dd24a1235f0d30b952238d` 用 `git clone --no-hardlinks` 建隔离裸库和克隆，模拟必要 CI 成功，逐卡执行 `check`、`run` 和两次 `resume`。agents 01、studio-ui 01、P2.4 04 的历史可核验（`done`）；P2.4 01～03 无已审 SHA（`manual`）。六卡共 0 次模型调用，克隆干净，未建任务分支。
 - 五个改动的 Python 文件通过 `ast.parse(..., feature_version=(3, 10))`；`git diff --check`、`git diff --cached --check`、`git diff --check integration/agent-workflow HEAD`、`git merge-base --is-ancestor integration/agent-workflow HEAD` 均退出 0。
+
+## Implementation Report — 第 2 轮
+
+- 分支：`codex/agent/08-run-tasks`，本轮快进同步后基线 `a85c9af2b91a9760a820a28659c5a75e2c9f6b65`，修复提交 `e6341b70e1ea3c44cab485f56b7c106a40b75c73`。
+- 变更文件：`scripts/agent.py`、`scripts/agent_loop/state.py`、`verify/test_agent_workflow.py` 和本卡。仅在测试文件末尾新增 4 个用例，原 861 行逐字节不变。
+- 最小实现：沿用原批次的配置、调用记录和检查点。提额和调用前检查共用预算计算；`Store.raise_budget` 在一次 SQLite 写事务中复核已触发限额、保存增量、恢复有余额且无人持有的暂停项。预检只调整本机清单缺省值。
+- 文档：见本卡[显式提额与资源登记](#显式提额与资源登记)，跨平台手册由 09 同步。
+- 音视频：仅调整预算和资源预检，使用假命令及临时 Git 仓库；没有实际生成、配音或导出，不涉及画质、声音或同步对比。
+- 风险与边界：按已知用量核算，未计量部分不推算；资源清单不探测硬件及服务健康。本轮依据集成复现修正，不是正式审查结论。Windows 实机和独立审阅仍待核实，未启动真实模型或发布项目。
+
+### 显式提额与资源登记
+
+- 先用 `status BATCH` 核对批次、用量及暂停位置。例如批次已用 10 个 Token，原限额 10，仓库外文件写入 `{"budget":{"batch_tokens":50}}`，执行 `python -B scripts/agent.py resume BATCH --config FILE [--state-dir DIR]`。必须显式指定原批次，数值是新上限而非追加量。普通 `resume`、`retry` 和重扫同目标不会自动提额。
+- 只读取非空 `budget`，仅能上调本批次已触发的既有限额；省略的上限保留。支持 `task_tokens`、`batch_tokens`（非负整数）、`task_usd`、`batch_usd`（非负有限数）。不能新增、下调或取消上限；不重载命令、模型、资源或发布授权。仍有任一适用限额耗尽则继续暂停。清理暂停保留 `done`，提额后只接续清理。
+- 卡头按需声明 `Resources: ["gpu:1","model:h3"]`，在仓库外的本机配置中逐项登记 `{"resources":["gpu:1","model:h3"]}` 后再 `check`、`run`。未登记等同空清单，缺项显示 `environment`。GPU、模型、外部服务由本机确认可用；固定端口、共享输出目录仅作检查阶段互斥标识，列入 `Resources` 时同样需要登记。没有声明资源的旧卡不受影响。
+
+### 本轮验证记录
+
+- 先复现审查前预算冻结、清理暂停无法提额、无效提额未拒绝和缺省清单误判就绪。修复后验证跨批次隔离、保留其他上限、提额不足、拒绝仓库内配置及越权修改、恢复不重复计量或发布；资源四种清单仅跑 `check`，未启动 Agent。
+- `python3.12 -B -m unittest verify.test_agent_workflow`：36 项通过，退出 0（88.596 秒）。卡头的 `python` 在本机使用 Python 3.12.15。
+- `python3.12 -B -m unittest verify.test_agent_tickets verify.test_agent_review verify.test_agent_commands verify.test_agent_state verify.test_agent_delivery verify.test_agent_loop verify.test_agent_video_lock`：124 项，101 通过，23 项 Windows PowerShell 专属跳过，退出 0（25.628 秒）。
+- 三个 Python 文件通过 `ast.parse(..., feature_version=(3, 10))`；`git diff --check`、`git diff --cached --check`、`git diff --check integration/agent-workflow HEAD`、`git merge-base --is-ancestor integration/agent-workflow HEAD` 均退出 0。
