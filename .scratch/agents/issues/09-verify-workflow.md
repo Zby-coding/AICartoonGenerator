@@ -35,3 +35,21 @@ Checks: [["python","-B","-m","unittest","verify.test_agent_acceptance"]]
 - Documentation: 见[协作手册](../../../docs/agents/collaboration.md)。在仓库根目录按平台定义 `agent`，先 `agent check CARD`，获授权后 `agent run CARD`，用返回的批次号执行 `agent status BATCH`、`agent resume BATCH`、`agent report BATCH`。发布需另授 `--publish`。本机逐项登记资源；预算暂停须显式用 `agent resume BATCH --config FILE` 上调已触发限额。离线复验使用卡头命令，无须登录模型。
 - Media: 不涉及生成、配音、合成或导出；视频锁使用模拟服务，只验证互斥和恢复，不代表 GPU 速度、质量或音画同步实测。
 - Risks: Windows 实机及其 PowerShell 回归、外部 CI、真实模型和远端发布未执行，独立审阅交上层。选取手册示例时另试 `python -B -X utf8 -m unittest discover -s frontend/tests -p test_p24_backup_restore.py`，macOS 报 6 次失败、18 次错误、1 项跳过，涉及 `/dev/fd/3` 和目录权限；改用已复验的协作验收示例，未改备份模块。
+
+## Implementation Report
+
+- Branch: codex/agent/09-verify-workflow
+- Commit: d8384787bba64315714b21aa68b34481c3ac0c6a
+- 返工基线：本任务树快进至 `integration/agent-workflow` 的 `d541792ae1d1e2e883da9c2245c71b1db0621a98`。按本地 Standards / Spec 两轴发现修复 V1.0，未修改此前的卡头、验收、报告或五个分流标签。
+- Changed files: `scripts/agent.py`、`scripts/agent_loop/{tickets,workflow,commands,delivery,publication,state,reporting}.py`、`verify/test_agent_workflow.py`、`verify/test_agent_acceptance.py`、`docs/agents/collaboration.md`。
+- 授权与预检：共用去 BOM 的卡头解析，首行拒绝发布仍生效。项目默认、角色和卡片显式指定的模型都需本机授权；发布预检和追加授权检查发布模型及 `gh`。新卡显式写 Module / Action，已有业务动作文件名沿用 slug，不追改旧卡。
+- 报告证据：新报告和补报告必须绑定本轮实现的完整 40 位 SHA，且该实现是报告唯一父提交。核对 Git 树和原卡字节，拒绝短 SHA、错误轮次、夹带代码或改写原文；保留中文字段及历史审查兼容。
+- 资源：统一相对路径、分隔符和大小写；实现与独立检查互斥占用声明的固定端口和共享目录，编码不长持 GPU。提示 Codex 不得自行运行需要额外资源的检查。
+- 交付核验：恢复整批时重新查询已完成项的实际远端与 CI，失败不解锁下游；处理清理中断和其他批次接续后的再核验。单卡过滤不丢失同主线未决 CI；持续查不到结果也暂停其他发布，JSON 和 Markdown 列出原因。模拟转成功后连续恢复两次，无重复实现、推送或清理。
+- 历史修复：仅在明确授权、原卡允许且主线、交接及分支可核实时修复。建树前记录意图，原分支缺失可由已证实的交接重建；占用或证据不符交 Claude。假发布程序首次 reopen 在快进前失败、建树后预算暂停均已复验，重试核对本批次记录的仓库、分支、HEAD 及清洁状态后复用，不重新抢树。
+- 调度与计量：retry 不唤醒暂停或停止的批次，也不发布无关获批卡；只处理可重试阶段及修复新解锁的下游。清理累计耗尽转人工，保留交付完成。控制器在假模型输出后中断时，从已退出调用的 stdout 恢复 8 输入和 2 输出 Token，10 Token 上限阻止新调用；重复恢复不重复记账，缺失费用仍未知。
+- Checks run: macOS Python 3.10.22 `python3.10 -B -X utf8 -m unittest discover -s verify -p "test_agent*.py"` 共 187 项，164 通过（含本卡 12 项验收），23 项 Windows PowerShell 专属回归跳过，0 失败、0 错误。手册 7 个相对链接、示例卡与配置、五标签及命令入口核对通过；`git diff --check`、`git diff --cached --check` 和相对集成基线的差异检查通过。
+- Minimality: 沿用临时 Git、裸库和假 CLI 夹具、原有 SQLite 领取和调用去重机制；复用追加树检查、CI 状态映射和用量解析，分离纯 Markdown 格式化。仅增加同主线待核验证据和针对性回归，不改备份或媒体实现，不增加依赖。
+- Documentation: 见[协作手册](../../../docs/agents/collaboration.md)。先 `agent check CARD --publish`，获授权再 `agent run CARD --publish`。用 `agent status BATCH` 查看 `mainline_pending` 和失败原因；`agent resume BATCH` 复查，确认失败后用 `agent retry BATCH` 修复。预算暂停仅用 `agent resume BATCH --config FILE` 显式上调已触发的限额，不重载命令或授权。
+- Media: 本轮只改控制器、说明和离线回归，不涉及生成、配音、合成或导出；互斥测试不代表真实 GPU 耗时、画质、声音或音画同步测量。
+- Risks: 仅使用隔离本地仓库、假 CLI 和模拟 CI，未实跑 Windows、真实模型审批、远端发布或托管 CI。另一 Python 版本、全仓回归、正式审阅与集成由上层处理。
