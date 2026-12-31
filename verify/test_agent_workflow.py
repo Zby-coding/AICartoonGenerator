@@ -1,0 +1,861 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+from tempfile import TemporaryDirectory
+import unittest
+
+
+ENTRY = Path(__file__).resolve().parents[1] / "scripts" / "agent.py"
+ISSUES = ".scratch/demo/issues"
+FIRST = f"{ISSUES}/01-build.md"
+SECOND = f"{ISSUES}/02-test.md"
+
+
+AGENT = r'''
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+role, directory, *args = sys.argv[1:]
+directory = Path(directory)
+if role == "gh":
+    commit = next(item.split("=")[1] for item in args if item.startswith("head_sha="))
+    conclusion = (directory / "ci").read_text().strip()
+    if conclusion == "unavailable":
+        print("CI network error", file=sys.stderr)
+        (directory / "ci").write_text("success")
+        raise SystemExit(1)
+    workflow = {
+        "name": "check", "path": ".github/workflows/check.yml", "workflow_id": 1,
+        "event": "push", "head_branch": "master", "head_sha": commit, "id": 30,
+        "run_attempt": 1, "status": "in_progress" if conclusion == "pending" else "completed",
+        "conclusion": conclusion,
+    }
+    print(json.dumps([{"total_count": 1, "workflow_runs": [workflow]}]))
+    raise SystemExit
+prompt = sys.stdin.read()
+ticket = next(line[8:] for line in prompt.splitlines() if line.startswith("Ticket: "))
+number = Path(ticket).name[:2]
+mode = os.environ.get("TASK_" + number)
+with (directory / f"{number}.calls").open("a", encoding="utf-8") as output:
+    print(json.dumps([role, args, prompt]), file=output)
+
+def git(*args):
+    return subprocess.check_output(["git", *args], encoding="utf-8").strip()
+
+if role == "codex":
+    if mode == "denied":
+        Path("uncommitted.txt").write_text("preserve me")
+        print("automatic approval unavailable", file=sys.stderr)
+        raise SystemExit(1)
+    if mode == "hold":
+        deadline = time.monotonic() + 12
+        while not (directory / "continue").exists() and time.monotonic() < deadline:
+            time.sleep(0.03)
+    if mode == "parallel":
+        (directory / (number + ".live")).touch()
+        deadline = time.monotonic() + 3
+        while len(list(directory.glob("*.live"))) < 2:
+            if time.monotonic() > deadline:
+                (directory / "serialized").touch()
+                break
+            time.sleep(0.02)
+    branch = git("branch", "--show-current")
+    path = Path(f"{number}.txt")
+    partial = mode in ("partial", "partial-wrong")
+    if not partial or not path.exists():
+        path.write_text(path.read_text() + "!" if path.exists() else "ok")
+        git("add", "--", str(path))
+        git("commit", "-qm", "Implement task")
+        if partial:
+            raise SystemExit(1)
+    commit = git("rev-parse", "HEAD")
+    identity = f"- Branch: {branch}\n- Commit: {commit}"
+    if mode == "wrong-branch":
+        identity = identity.replace(branch, "codex/demo/00-wrong")
+    elif mode == "wrong-sha":
+        identity = identity.replace(commit, "0" * 40)
+    elif mode == "duplicate-sha":
+        identity += "\n- Commit: " + git("rev-parse", "HEAD^")
+    elif mode == "stale-sha" and path.read_text() == "ok!":
+        identity = f"- 分支：{branch}，修复提交 " + git("rev-parse", "HEAD~2")
+    elif mode == "partial-wrong":
+        identity = identity.replace(commit, git("rev-parse", "HEAD^"))
+    elif mode == "chinese":
+        base = git("rev-parse", "HEAD^")
+        identity = f"- 分支 `{branch}`，开工基线 `{base}`，实现提交为 `{commit[:12]}`。"
+    with Path(ticket).open("a", encoding="utf-8") as card:
+        card.write(f"""
+## Implementation Report
+{identity}
+- Changed files: {path}
+- Checks run: git diff --check passed
+- Risks: local only
+- Minimality: one file
+- Documentation: ticket
+- Media: N/A text only
+""")
+    git("add", "--", ticket)
+    git("commit", "-qm", "Report evidence")
+    print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 8, "output_tokens": 2}}))
+elif "plan" not in args:
+    action = next(line[8:] for line in prompt.splitlines() if line.startswith("Action: "))
+    branch = next(line[8:] for line in prompt.splitlines() if line.startswith("Branch: "))
+    with (directory / "published").open("a") as actions:
+        print(number, action, file=actions)
+    if action == "merge":
+        git("merge", "-q", "--no-ff", "-m", "Deliver task", branch)
+    elif action == "integrate":
+        git("merge", "-q", "--no-ff", "-m", "Integrate main", "master")
+    elif action == "reopen":
+        git("merge", "-q", "--ff-only", "master")
+        if mode == "repair":
+            (directory / "ci").write_text("success")
+    elif action == "push":
+        git("push", "origin", "master")
+        if mode == "interrupt-push":
+            print("connection lost", file=sys.stderr)
+            raise SystemExit(1)
+    elif action == "cleanup":
+        head = git("rev-parse", branch)
+        ref = f"refs/heads/{branch}"
+        if f"--force-with-lease={ref}:{head}" not in prompt:
+            raise ValueError("missing lease")
+        git("push", f"--force-with-lease={ref}:{head}", "origin", ":" + ref)
+    else:
+        raise ValueError(action)
+    print(json.dumps({"type": "result", "result": "ok"}))
+else:
+    body = "Scope: FULL\nStandards: PASS\nSpec: PASS\nAGENT_LOOP_VERDICT: APPROVED"
+    if mode == "rate":
+        print("429 rate limit", file=sys.stderr)
+        raise SystemExit(1)
+    if mode == "rework":
+        if "## Review" not in Path(ticket).read_text("utf-8"):
+            body = """Scope: FULL
+Standards: FAIL
+Spec: PASS
+Non-blocking suggestion: omit-this-suggestion
+AGENT_LOOP_BLOCKING_BEGIN
+R001 | HIGH | text missing | Q1 | unavailable | Codex
+AGENT_LOOP_BLOCKING_END
+AGENT_LOOP_VERDICT: CHANGES_REQUESTED"""
+        else:
+            bad = directory / "bad-fix"
+            fix = git("rev-parse", "HEAD^" if bad.exists() else "HEAD~3")
+            bad.touch()
+            body = f"Verified: R001 | {fix} | PASS | check text succeeded\n" + body
+    print(json.dumps({"type": "result", "result": body, "total_cost_usd": 0.2}))
+'''
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory(prefix="调度 验证 ")
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name).resolve()
+        self.root = self.directory / "本地 repo"
+        self.root.mkdir()
+        self.state = self.directory / "外部 记录"
+        self.config = self.directory / "本机 设置.json"
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        PYTHONUTF8="1", GIT_TERMINAL_PROMPT="0")
+        self.git("init", "-q", "-b", "master")
+        self.git("config", "user.name", "Workflow Test")
+        self.git("config", "user.email", "test@example.com")
+        self.git("config", "core.hooksPath", ".git/hooks")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "core.autocrlf", "false")
+        fake = self.directory / "替身 agent.py"
+        fake.write_text(AGENT, encoding="utf-8")
+        self.settings = {"commands": {
+            role: [sys.executable, "-B", str(fake), role, str(self.directory)]
+            for role in ("codex", "claude", "gh")
+        }}
+
+    def calls(self, number="01"):
+        path = self.directory / f"{number}.calls"
+        return [json.loads(line) for line in path.read_text("utf-8").splitlines()] if path.exists() else []
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, env=self.env,
+                                       encoding="utf-8", stderr=subprocess.PIPE).strip()
+
+    def ticket(self, path, header="", checks=None):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if checks is None:
+            checks = [["git", "diff", "--check"]]
+        target.write_text(f"Status: ready-for-agent\n{header}\nChecks: {json.dumps(checks)}\n"
+                          "\n## Comments\n", encoding="utf-8")
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "Publish tasks")
+        return self.git("rev-parse", "HEAD")
+
+    def remote(self, status="success"):
+        origin = self.directory / "origin.git"
+        self.git("init", "-q", "--bare", str(origin))
+        self.git("remote", "add", "origin", str(origin))
+        self.git("push", "origin", "master")
+        self.ci = self.directory / "ci"
+        self.ci.write_text(status)
+        self.actions = self.directory / "published"
+
+    def command(self, action, *args):
+        argv = [sys.executable, ENTRY, action, *args, "--state-dir", self.state]
+        if action in ("check", "run"):
+            self.config.write_text(json.dumps(self.settings), encoding="utf-8")
+            argv.extend(["--config", self.config])
+        return argv
+
+    def invoke(self, action, *args, code=0, cwd=None):
+        result = subprocess.run(self.command(action, *args), cwd=cwd or self.root, env=self.env,
+                                encoding="utf-8", capture_output=True, timeout=45)
+        self.assertEqual(result.returncode, code, result.stderr + result.stdout[:1000])
+        return json.loads(result.stdout)
+
+    def test_check_reads_pinned_tasks_without_creating_state_or_running_commands(self):
+        self.ticket(FIRST)
+        self.ticket(SECOND, "**Blocked by:** 01")
+        base = self.commit()
+        self.ticket(FIRST, "Status: done")
+        before = self.git("status", "--porcelain")
+        result = self.invoke("check", ISSUES)
+        self.assertEqual(result["info"]["root"], str(self.root))
+        self.assertEqual(result["info"]["target"], "master")
+        self.assertEqual(result["info"]["base"], base)
+        self.assertEqual(result["ready"], [FIRST])
+        self.assertEqual(result["tasks"][SECOND]["phase"], "waiting")
+        self.assertFalse(self.state.exists())
+        self.assertEqual(self.git("status", "--porcelain"), before)
+        self.assertEqual(self.git("branch", "--format=%(refname:short)"), "master")
+        self.assertFalse(self.calls())
+
+    def test_run_uses_a_clean_isolated_branch_and_stops_at_a_verified_handoff(self):
+        self.ticket(FIRST, checks=[["git", "diff", "--check"], ["git", "ls-files", "--error-unmatch", "01.txt"]])
+        base = self.commit()
+        report = self.invoke("run", FIRST)
+        self.assertEqual(report["status"], "approved", report["tasks"])
+        task = report["tasks"][FIRST]
+        self.assertEqual(task["phase"], "approved")
+        self.assertFalse(task["owner"])
+        self.assertEqual(task["rounds"], 1)
+        self.assertEqual(report["usage"]["calls"], 2)
+        self.assertEqual(task["base"], base)
+        self.assertEqual(self.git("rev-parse", "master"), base)
+        self.assertEqual(self.git("rev-parse", task["branch"]), task["head_commit"])
+        self.assertEqual(self.git("show", "-s", "--format=%P", task["head_commit"]), task["reviewed_commit"])
+        self.assertEqual([check["sha"] for check in task["checks"]], [task["reviewed_commit"]] * 2)
+        implementation, review = self.calls()
+        self.assertEqual(implementation[1][:2], ["exec", "--json"])
+        self.assertIn("--approve-for-me", implementation[1])
+        self.assertNotIn("--sandbox", implementation[1])
+        self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", implementation[1])
+        self.assertNotIn("danger-full-access", implementation[1])
+        self.assertEqual(review[1], ["-p", "--output-format", "json", "--permission-mode", "plan"])
+        self.assertIn(task["reviewed_commit"], review[2])
+        self.assertIn("Scope: FULL", review[2])
+        output = self.state / report["id"]
+        self.assertEqual(json.loads((output / "result.json").read_text("utf-8")), report)
+        self.assertIn(FIRST, (output / "report.md").read_text("utf-8"))
+        self.assertEqual(self.invoke("status", cwd=task["worktree"]), report)
+
+    def test_committed_project_defaults_local_roles_and_task_model_permissions(self):
+        project = self.root / "scripts" / "agent.json"
+        project.parent.mkdir()
+        project.write_text(json.dumps({
+            "models": {"default": {"model": "default", "effort": "low"},
+                       "review": {"effort": "medium"}},
+            "publish": True, "commands": {"codex": ["untrusted"]},
+        }), encoding="utf-8")
+        self.settings.update(models={"implementation": {"model": "implementation", "effort": "high"}},
+                             allowedModels=["demo", "default", "implementation"], publish=True)
+        self.ticket(FIRST, "Model: demo")
+        self.ticket(SECOND, "Model: paid")
+        self.ticket(f"{ISSUES}/03-human.md", "Platform: unknown-os")
+        self.ticket(f"{ISSUES}/04-verify.md", checks=[])
+        self.ticket(f"{ISSUES}/05-limited.md", "**Publish:** false")
+        self.commit()
+        project.write_text("{}", encoding="utf-8")
+        plan = self.invoke("check", ISSUES)
+        self.assertEqual(plan["ready"], [FIRST, f"{ISSUES}/05-limited.md"])
+        self.assertIn("paid", plan["tasks"][SECOND]["reason"])
+        self.assertIn("Checks", plan["tasks"][f"{ISSUES}/04-verify.md"]["reason"])
+        self.assertFalse(self.invoke("check", ISSUES, "--publish")["tasks"][f"{ISSUES}/05-limited.md"]["publish"])
+        report = self.invoke("run", FIRST, "--max-rounds", "2")
+        self.assertFalse(report["info"]["publish"])
+        self.assertEqual(report["info"]["max_rounds"], 2)
+        implementation, review = self.calls()
+        self.assertIn("demo", implementation[1])
+        self.assertIn('model_reasoning_effort="high"', implementation[1])
+        self.assertIn("demo", review[1])
+        self.assertIn("medium", review[1])
+        self.assertEqual(report["tasks"][FIRST]["phase"], "approved")
+        self.assertFalse(report["tasks"][FIRST]["publish"])
+        self.state = self.root / "state"
+        self.assertIn("error", self.invoke("run", SECOND, code=2))
+        self.assertFalse((self.root / "state").exists())
+
+    def test_report_binds_one_implementation_commit_to_this_branch_and_round(self):
+        modes = ("wrong-branch", "wrong-sha", "duplicate-sha", "stale-sha", "partial-wrong", "chinese")
+        for index, mode in enumerate(modes, 1):
+            path = f"{ISSUES}/{index:02}-{mode}.md"
+            checks = None
+            if mode == "stale-sha":
+                checks = [[sys.executable, "-B", "-c", "from pathlib import Path; assert Path('04.txt').read_text() == 'ok!'"]]
+            self.ticket(path, checks=checks)
+            self.env[f"TASK_{index:02}"] = mode
+        self.commit()
+        tasks = self.invoke("run", ISSUES)["tasks"]
+        for index, mode in enumerate(modes, 1):
+            with self.subTest(mode=mode):
+                task = tasks[f"{ISSUES}/{index:02}-{mode}.md"]
+                if mode == "chinese":
+                    self.assertEqual(task["phase"], "approved", task.get("error"))
+                    continue
+                self.assertEqual(task["phase"], "failed")
+                self.assertIn("报告", task["error"])
+                self.assertEqual(task["rounds"], 0)
+                self.assertEqual(len(task["checks"]), int(mode == "stale-sha"))
+                self.assertNotIn("claude", [call[0] for call in self.calls(f"{index:02}")])
+
+    def test_rework_requires_a_real_fix_from_this_round_and_only_counts_valid_decisions(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.env["TASK_01"] = "rework"
+        self.settings["retryDelay"] = 0
+        report = self.invoke("run", FIRST, "--max-rounds", "2")
+        task = report["tasks"][FIRST]
+        self.assertEqual(task["phase"], "approved", task)
+        self.assertEqual(task["rounds"], 2)
+        self.assertEqual(len(task["history"]), 2)
+        first, last = task["history"]
+        self.assertIn("omit-this-suggestion", first["text"])
+        self.assertEqual(last["verified"]["R001"]["commit"], self.git("rev-parse", task["reviewed_commit"] + "^"))
+        calls = self.calls()
+        self.assertEqual([item[0] for item in calls], ["codex", "claude", "codex", "claude", "claude"])
+        self.assertIn("R001 | HIGH", calls[2][2])
+        self.assertNotIn("omit-this-suggestion", calls[2][2])
+        self.assertIn("R001 | HIGH", calls[3][2])
+        self.assertEqual(report["usage"]["calls"], 5)
+        self.assertEqual(len(task["failures"]), 1)
+
+    def test_parallel_implementation_isolates_exhausted_rate_limits_and_waiting_dependencies(self):
+        self.ticket(FIRST)
+        self.ticket(SECOND)
+        third = f"{ISSUES}/03-fail.md"
+        fourth = f"{ISSUES}/04-next.md"
+        self.ticket(third)
+        self.ticket(fourth, "Blocked by: 03")
+        self.commit()
+        self.env.update(TASK_01="parallel", TASK_02="parallel", TASK_03="rate")
+        self.settings["retryDelay"] = 0
+        report = self.invoke("run", ISSUES)
+        self.assertFalse((self.directory / "serialized").exists())
+        self.assertEqual(report["tasks"][FIRST]["phase"], "approved")
+        self.assertEqual(report["tasks"][SECOND]["phase"], "approved")
+        failed = report["tasks"][third]
+        self.assertEqual(failed["phase"], "failed")
+        self.assertEqual(failed["rounds"], 0)
+        self.assertEqual(failed["usage"]["calls"], 5)
+        self.assertEqual(len(failed["failures"]), 4)
+        self.assertIn("429", failed["error"])
+        self.assertFalse(failed["owner"])
+        self.assertEqual(report["tasks"][fourth]["phase"], "waiting")
+        self.assertFalse(self.calls("04"))
+
+    def test_failed_independent_check_requires_new_evidence_before_review(self):
+        check = [sys.executable, "-B", "-c",
+                 "from pathlib import Path; assert Path('01.txt').read_text() == 'ok!'"]
+        self.ticket(FIRST, checks=[check])
+        self.ticket(SECOND, checks=[[sys.executable, "-B", "-c", "raise SystemExit(7)"]])
+        self.commit()
+        report = self.invoke("run", ISSUES)
+        first = report["tasks"][FIRST]
+        self.assertEqual(first["phase"], "approved", first.get("error"))
+        self.assertEqual([item["code"] for item in first["checks"]], [1, 0])
+        self.assertEqual(first["checks"][0]["argv"], check)
+        self.assertNotEqual(first["checks"][0]["sha"], first["reviewed_commit"])
+        self.assertEqual([item[0] for item in self.calls()], ["codex", "codex", "claude"])
+        self.assertIn("AssertionError", self.calls()[1][2])
+        stalled = report["tasks"][SECOND]
+        self.assertEqual(stalled["phase"], "failed")
+        self.assertEqual(len(stalled["checks"]), 3)
+        self.assertEqual(stalled["rounds"], 0)
+        self.assertEqual(stalled["usage"]["calls"], 3)
+
+    def start_held(self):
+        self.env["TASK_01"] = "hold"
+        worker = subprocess.Popen(self.command("run", FIRST), cwd=self.root, env=self.env,
+                                  encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(worker.communicate, timeout=20)
+        self.addCleanup((self.directory / "continue").touch)
+        deadline = time.monotonic() + 10
+        while not self.calls():
+            if worker.poll() is not None or time.monotonic() > deadline:
+                self.fail(worker.communicate())
+            time.sleep(0.03)
+        return worker
+
+    def test_pause_and_stop_keep_live_owner_then_resume_only_remaining_stages(self):
+        self.ticket(FIRST)
+        self.commit()
+        worker = self.start_held()
+        live = self.invoke("status")
+        batch = live["id"]
+        self.assertEqual(live["progress"]["running"], 1)
+        self.assertEqual(self.invoke("pause", batch)["control"], "pause")
+        self.assertEqual(self.invoke("stop")["control"], "stop")
+        (self.directory / "continue").touch()
+        output, errors = worker.communicate(timeout=10)
+        self.assertEqual(worker.returncode, 0, errors)
+        stopped = json.loads(output)
+        self.assertEqual(stopped["tasks"][FIRST]["phase"], "testing")
+        self.assertFalse(stopped["tasks"][FIRST]["owner"])
+        self.assertEqual(self.invoke("resume", batch)["status"], "approved")
+        again = self.invoke("retry", batch)
+        self.assertEqual(again["usage"]["calls"], 2)
+        self.assertEqual(self.invoke("report", batch), again)
+        self.assertEqual([item[0] for item in self.calls()], ["codex", "claude"])
+
+    def test_budget_stops_new_model_calls_but_keeps_check_and_usage(self):
+        self.settings["budget"] = {"batch_tokens": 10}
+        self.ticket(FIRST)
+        self.commit()
+        report = self.invoke("run", FIRST)
+        self.assertEqual(report["usage"]["calls"], 1)
+        self.assertEqual(report["tasks"][FIRST]["checks"][0]["code"], 0)
+        self.assertIn("预算", report["tasks"][FIRST]["reason"])
+        self.assertEqual(self.invoke("resume")["usage"]["calls"], 1)
+        self.assertEqual(self.invoke("retry")["usage"]["calls"], 1)
+
+    def test_interrupted_implementation_recovers_its_commit_without_restarting_the_agent(self):
+        self.ticket(FIRST)
+        self.commit()
+        worker = self.start_held()
+        batch = self.invoke("status")["id"]
+        worker.kill()
+        worker.communicate(timeout=5)
+        try:
+            active = self.invoke("resume", batch)["tasks"][FIRST]
+            self.assertTrue(active["owner"])
+            self.assertEqual(self.invoke("check", FIRST)["ready"], [])
+            duplicate = self.invoke("run", FIRST)
+            self.assertEqual(duplicate["id"], batch)
+        finally:
+            (self.directory / "continue").touch()
+        deadline = time.monotonic() + 10
+        while True:
+            report = self.invoke("resume", batch)
+            if not report["tasks"][FIRST]["owner"] or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        self.assertEqual(report["status"], "approved", report["tasks"][FIRST].get("error"))
+        self.assertEqual(report["usage"]["calls"], 2)
+        self.assertEqual(self.invoke("resume", batch)["head_commit"], report["head_commit"])
+        self.assertEqual(self.invoke("run", FIRST)["head_commit"], report["head_commit"])
+        self.assertEqual([item[0] for item in self.calls()], ["codex", "claude"])
+
+    def test_explicit_publish_reuses_approval_and_confirms_the_exact_merge(self):
+        self.ticket(FIRST)
+        base = self.commit()
+        self.remote()
+        approved = self.invoke("run", FIRST)
+        self.assertFalse(self.actions.exists())
+        report = self.invoke("run", FIRST, "--publish")
+        task = report["tasks"][FIRST]
+        self.assertEqual(task["phase"], "done", task.get("error"))
+        self.assertEqual(task["head_commit"], approved["head_commit"])
+        self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push"])
+        self.assertEqual(self.git("rev-parse", "origin/master"), task["merge_commit"])
+        self.assertEqual(self.git("show", "-s", "--format=%P", "master"), base + " " + task["head_commit"])
+        self.assertEqual(task["ci"]["checks"]["check"]["head_sha"], task["merge_commit"])
+        self.assertFalse(task["release_pending"])
+        self.assertEqual(self.invoke("resume")["progress"]["completed"], 1)
+        self.assertEqual(len(self.calls()), 4)
+
+    def test_pending_ci_holds_publication_then_rechecks_integration_and_unlocks_latest_base(self):
+        third = f"{ISSUES}/03-next.md"
+        self.ticket(FIRST)
+        self.ticket(SECOND)
+        self.ticket(third, "Blocked by: 01 AND 02")
+        base = self.commit()
+        self.remote("pending")
+        pending = self.invoke("run", ISSUES, "--publish")
+        tasks = pending["tasks"]
+        released, waiting = sorted([FIRST, SECOND], key=lambda path: not tasks[path]["release_pending"])
+        self.assertEqual(tasks[released]["phase"], "ci", tasks[released].get("error"))
+        self.assertTrue(tasks[released]["release_pending"])
+        self.assertEqual(tasks[waiting]["phase"], "approved")
+        self.assertEqual(tasks[waiting]["base"], base)
+        self.assertFalse(self.calls("03"))
+        self.assertEqual(self.invoke("resume")["tasks"][released]["merge_commit"], tasks[released]["merge_commit"])
+        self.assertEqual(len(self.actions.read_text().splitlines()), 2)
+        self.ci.write_text("success")
+        finished = self.invoke("resume")
+        updated = finished["tasks"][waiting]
+        self.assertEqual(updated["phase"], "done", updated.get("error"))
+        self.assertEqual(updated["base"], tasks[released]["merge_commit"])
+        self.assertEqual(updated["rounds"], 2)
+        self.assertEqual(len(updated["history"]), 2)
+        self.assertNotEqual(updated["reviewed_commit"], tasks[waiting]["reviewed_commit"])
+        self.assertEqual(updated["checks"][-1]["sha"], updated["reviewed_commit"])
+        self.assertEqual(finished["tasks"][third]["base"], updated["merge_commit"])
+        self.assertEqual(finished["progress"]["completed"], 3)
+        self.assertEqual([line.split()[1] for line in self.actions.read_text().splitlines()],
+                         ["merge", "push", "integrate", "merge", "push", "merge", "push"])
+
+    def test_publication_requires_clean_current_mainline_even_from_a_linked_tree(self):
+        self.ticket(FIRST)
+        self.ticket(SECOND, "Publish: false")
+        base = self.commit()
+        self.remote()
+        linked = self.directory / "另一个 tree"
+        self.git("worktree", "add", "-q", "-b", "other", str(linked), base)
+        dirty = self.root / "local.txt"
+        dirty.write_text("edit")
+        plan = self.invoke("check", FIRST, "--publish", cwd=linked)
+        self.assertFalse(plan["ready"])
+        self.assertIn("Dirty", plan["tasks"][FIRST]["reason"])
+        self.commit()
+        refused = self.invoke("run", FIRST, "--publish", cwd=linked)
+        self.assertIn("origin/master", refused["tasks"][FIRST]["reason"])
+        self.assertFalse(self.calls())
+        self.git("push", "origin", "master")
+        limited = self.invoke("run", SECOND, "--publish", cwd=linked)
+        self.assertEqual(limited["tasks"][SECOND]["phase"], "approved")
+        self.assertFalse(self.actions.exists())
+        report = self.invoke("run", FIRST, "--publish", cwd=linked)
+        self.assertEqual(report["tasks"][FIRST]["phase"], "done")
+        self.assertEqual(self.git("-C", str(linked), "rev-parse", "HEAD"), base)
+
+    def test_unavailable_approval_preserves_the_worktree_and_forbids_bypass(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.env["TASK_01"] = "denied"
+        report = self.invoke("run", FIRST)
+        task = report["tasks"][FIRST]
+        self.assertEqual(task["phase"], "failed")
+        self.assertIn("approval unavailable", task["error"])
+        self.assertEqual((Path(task["worktree"]) / "uncommitted.txt").read_text(), "preserve me")
+        self.assertEqual(self.invoke("resume")["usage"]["calls"], 1)
+        self.assertIn("git add --", self.calls()[0][2])
+        self.settings["commands"]["codex"].append("--dangerously-bypass-approvals-and-sandbox")
+        self.assertIn("error", self.invoke("check", FIRST, code=2))
+
+    def test_failed_ci_preserves_gate_and_reopens_the_same_branch_with_a_new_review(self):
+        self.ticket(FIRST)
+        self.ticket(SECOND, "Blocked by: 01")
+        self.commit()
+        self.remote("failure")
+        failed = self.invoke("run", ISSUES, "--publish")
+        original = failed["tasks"][FIRST]
+        self.assertEqual(original["phase"], "reopened")
+        self.assertTrue(original["release_pending"])
+        self.assertEqual(original["ci"]["checks"]["check"]["conclusion"], "failure")
+        self.assertFalse(self.calls("02"))
+        self.assertEqual(self.invoke("resume")["tasks"][FIRST]["phase"], "reopened")
+        self.env["TASK_01"] = "repair"
+        repaired = self.invoke("retry")
+        task = repaired["tasks"][FIRST]
+        self.assertEqual(task["phase"], "done", task.get("error"))
+        self.assertEqual(task["rounds"], 2)
+        self.assertEqual(task["base"], original["merge_commit"])
+        self.assertEqual(task["reopened"][0]["ci"], original["ci"])
+        self.assertEqual(task["worktree"], original["worktree"])
+        self.assertNotEqual(task["merge_commit"], original["merge_commit"])
+        self.assertFalse(task["release_pending"])
+        self.assertEqual(repaired["tasks"][SECOND]["base"], task["merge_commit"])
+        self.assertEqual(repaired["progress"]["completed"], 2)
+        self.assertEqual(self.invoke("resume")["usage"], repaired["usage"])
+
+    def test_single_card_rescans_external_dependency_and_preserves_historical_approval(self):
+        self.ticket(FIRST)
+        self.ticket(SECOND, "Blocked by: 01")
+        self.commit()
+        self.remote()
+        waiting = self.invoke("run", SECOND)
+        self.assertEqual(waiting["tasks"][SECOND]["phase"], "waiting")
+        self.assertEqual(list(waiting["tasks"]), [SECOND])
+        delivered = self.invoke("run", FIRST, "--publish")["tasks"][FIRST]
+        ready = self.invoke("check", SECOND)
+        self.assertEqual(ready["ready"], [SECOND])
+        report = self.invoke("resume", waiting["id"])
+        self.assertEqual(report["status"], "approved")
+        self.assertEqual(report["base_commit"], delivered["merge_commit"])
+        self.state = self.directory / "另一台机器"
+        history = self.invoke("run", FIRST)
+        self.assertEqual(history["tasks"][FIRST]["phase"], "done")
+        self.assertEqual(history["tasks"][FIRST]["merge_commit"], delivered["merge_commit"])
+        self.assertEqual(history["usage"]["calls"], 0)
+        self.assertEqual(len(self.calls()), 4)
+
+    def test_missing_environment_can_resume_but_an_unowned_branch_stays_blocked(self):
+        self.ticket(FIRST)
+        self.ticket(SECOND)
+        base = self.commit()
+        self.git("branch", "codex/demo/02-test", base)
+        binary = self.directory / ("python.cmd" if os.name == "nt" else "python")
+        self.settings["commands"]["codex"][0] = str(binary)
+        waiting = self.invoke("run", ISSUES)
+        self.assertEqual(waiting["tasks"][FIRST]["phase"], "environment")
+        self.assertIn("codex/demo/02-test", waiting["tasks"][SECOND]["reason"])
+        self.assertFalse(self.calls())
+        if os.name == "nt":
+            binary.write_text(f'@"{sys.executable}" %*\n', encoding="utf-8")
+        else:
+            binary.symlink_to(sys.executable)
+        resumed = self.invoke("resume")
+        self.assertEqual(resumed["tasks"][FIRST]["phase"], "approved")
+        self.assertFalse(self.calls("02"))
+        self.assertEqual(self.git("rev-parse", "codex/demo/02-test"), base)
+
+    def test_interruption_before_report_only_requests_the_missing_evidence(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.env["TASK_01"] = "partial"
+        result = self.invoke("run", FIRST)
+        self.assertEqual(result["status"], "approved", result.get("error"))
+        self.assertIn("仅补", self.calls()[1][2])
+        self.assertIn(self.git("rev-parse", result["reviewed_commit"] + "^"), self.calls()[1][2])
+        self.assertEqual(self.git("show", f"{result['head_commit']}:01.txt"), "ok")
+
+    def test_old_report_or_unbound_approval_requires_manual_verification_without_an_agent(self):
+        self.ticket(FIRST)
+        self.ticket(SECOND)
+        with (self.root / FIRST).open("a", encoding="utf-8") as card:
+            card.write("\n## Implementation Report — 一轮\n- Commit: abc1234\n")
+        with (self.root / SECOND).open("a", encoding="utf-8") as card:
+            card.write("\n## Claude Review\nVerdict: APPROVED\n")
+        self.commit()
+        self.assertEqual(self.invoke("check", ISSUES)["ready"], [])
+        report = self.invoke("run", ISSUES)
+        for task in report["tasks"].values():
+            self.assertEqual(task["phase"], "manual")
+            self.assertIn("Claude", task["reason"])
+        self.assertEqual(self.invoke("retry")["usage"]["calls"], 0)
+        self.assertEqual(self.git("branch", "--format=%(refname:short)"), "master")
+
+    def test_check_that_moves_the_candidate_cannot_reach_review(self):
+        self.ticket(FIRST, checks=[["git", "commit", "--allow-empty", "-m", "unexpected"]])
+        self.commit()
+        report = self.invoke("run", FIRST)
+        self.assertEqual(report["tasks"][FIRST]["phase"], "failed")
+        self.assertEqual([item[0] for item in self.calls()], ["codex"])
+        self.assertEqual(report["rounds"], 0)
+        self.assertEqual(self.invoke("resume")["usage"]["calls"], 1)
+
+    def test_cleanup_failure_leaves_delivery_done_and_retry_only_checks_the_exact_task_ref(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.remote("pending")
+        pending = self.invoke("run", FIRST, "--publish")
+        branch = pending["branch"]
+        self.git("push", "origin", f"master:refs/heads/{branch}")
+        self.ci.write_text("success")
+        result = self.invoke("resume")
+        task = result["tasks"][FIRST]
+        self.assertEqual(task["phase"], "done")
+        self.assertEqual(task["cleanup"], "failed")
+        self.assertIn("moved", task["reason"])
+        self.assertFalse(task["release_pending"])
+        self.assertEqual(len(self.calls()), 4)
+        self.git("push", "origin", "--delete", branch)
+        self.git("push", "origin", branch)
+        cleaned = self.invoke("retry")
+        self.assertEqual(cleaned["tasks"][FIRST]["cleanup"], "absent")
+        self.assertEqual(self.git("ls-remote", "origin", f"refs/heads/{branch}"), "")
+        self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push", "01 cleanup"])
+        self.assertEqual(self.invoke("retry")["usage"]["calls"], 5)
+
+    def test_batch_publish_keeps_the_original_claim_with_a_waiting_dependency(self):
+        self.ticket(FIRST)
+        self.ticket(SECOND, "Blocked by: 01\nAuthorization: review-only")
+        self.commit()
+        self.remote()
+        before = self.invoke("run", ISSUES)
+        self.assertEqual(before["tasks"][FIRST]["phase"], "approved")
+        self.assertEqual(before["tasks"][SECOND]["phase"], "waiting")
+        after = self.invoke("run", ISSUES, "--publish")
+        self.assertEqual(after["id"], before["id"])
+        self.assertEqual(after["tasks"][FIRST]["phase"], "done")
+        self.assertEqual(after["tasks"][SECOND]["phase"], "approved")
+        self.assertEqual(after["tasks"][FIRST]["head_commit"], before["tasks"][FIRST]["head_commit"])
+        self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push"])
+
+    def test_ci_connection_retry_preserves_the_pushed_merge_and_the_diagnostic(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.remote("unavailable")
+        self.settings["retryDelay"] = 0
+        report = self.invoke("run", FIRST, "--publish")
+        task = report["tasks"][FIRST]
+        self.assertEqual(task["phase"], "done", task.get("error"))
+        self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push"])
+        self.assertIn("CI network error", task["failures"][0]["reason"])
+        self.assertEqual(task["failures"][0]["phase"], "ci")
+        self.assertEqual(task["ci"]["merge_commit"], task["merge_commit"])
+
+    def test_rescanning_a_batch_does_not_steal_a_single_task_or_lose_its_later_delivery(self):
+        self.ticket(FIRST)
+        self.ticket(SECOND, "Blocked by: 01")
+        self.commit()
+        self.remote("pending")
+        original = self.invoke("run", FIRST, "--publish")
+        other = self.invoke("run", ISSUES)
+        self.assertEqual(other["tasks"][FIRST]["batch_id"], original["id"])
+        self.assertFalse(self.calls("02"))
+        self.ci.write_text("success")
+        self.invoke("resume", original["id"])
+        resumed = self.invoke("resume", other["id"])
+        self.assertEqual(resumed["tasks"][SECOND]["phase"], "approved")
+        self.assertEqual(resumed["tasks"][SECOND]["base"], original["tasks"][FIRST]["merge_commit"])
+        self.assertEqual(len(self.calls()), 4)
+
+    def test_history_with_pending_ci_is_tracked_without_new_publish_authority(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.remote("pending")
+        original = self.invoke("run", FIRST, "--publish")["tasks"][FIRST]
+        self.state = self.directory / "recovered"
+        pending = self.invoke("run", FIRST)
+        self.assertEqual(pending["tasks"][FIRST]["phase"], "ci")
+        self.assertTrue(pending["tasks"][FIRST]["release_pending"])
+        self.ci.write_text("success")
+        task = self.invoke("resume")["tasks"][FIRST]
+        self.assertEqual(task["phase"], "done")
+        self.assertEqual(task["merge_commit"], original["merge_commit"])
+        self.assertFalse(task["release_pending"])
+        self.assertEqual(len(self.calls()), 4)
+
+    def test_multiple_historical_ci_fences_allow_read_only_rechecks_on_resume(self):
+        self.ticket(FIRST)
+        self.ticket(SECOND)
+        self.commit()
+        self.remote()
+        original = self.invoke("run", ISSUES, "--publish")
+        self.assertEqual(original["progress"]["completed"], 2)
+        published = self.actions.read_text()
+        calls = [self.calls(), self.calls("02")]
+        self.state = self.directory / "新机器"
+        self.ci.write_text("pending")
+        pending = self.invoke("run", ISSUES)
+        for path in (FIRST, SECOND):
+            self.assertEqual(pending["tasks"][path]["phase"], "ci")
+            self.assertTrue(pending["tasks"][path]["release_pending"])
+        self.ci.write_text("success")
+        for _ in range(2):
+            resumed = self.invoke("resume")
+            for path in (FIRST, SECOND):
+                task = resumed["tasks"][path]
+                self.assertEqual(task["phase"], "done")
+                self.assertFalse(task["release_pending"])
+                self.assertEqual(task["merge_commit"], original["tasks"][path]["merge_commit"])
+            self.assertEqual(resumed["usage"]["calls"], 0)
+        self.assertEqual(self.actions.read_text(), published)
+        self.assertEqual([self.calls(), self.calls("02")], calls)
+
+    def test_retry_after_mainline_is_clean_does_not_repeat_an_approved_implementation(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.remote()
+        approved = self.invoke("run", FIRST)
+        dirt = self.root / "unrelated"
+        dirt.write_text("preserve")
+        blocked = self.invoke("run", FIRST, "--publish")
+        self.assertFalse(self.actions.exists())
+        self.assertIn("Dirty", blocked["tasks"][FIRST]["error"])
+        self.assertEqual(dirt.read_text(), "preserve")
+        dirt.unlink()
+        released = self.invoke("retry")
+        self.assertEqual(released["tasks"][FIRST]["phase"], "done")
+        self.assertEqual(released["head_commit"], approved["head_commit"])
+        self.assertEqual([item[0] for item in self.calls()], ["codex", "claude", "claude", "claude"])
+
+    def test_default_state_and_repository_config_are_shared_without_bytecode_or_dirty_trees(self):
+        self.ticket(FIRST)
+        entry = self.root / "scripts" / "agent.py"
+        entry.parent.mkdir()
+        shutil.copyfile(ENTRY, entry)
+        shutil.copytree(ENTRY.parent / "agent_loop", entry.parent / "agent_loop",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        self.commit()
+        self.config.write_text(json.dumps(self.settings), encoding="utf-8")
+        argv = [sys.executable, entry]
+        subprocess.check_output([*argv, "check", FIRST, "--config", self.config], cwd=self.root, env=self.env)
+        self.assertFalse((entry.parent / "agent_loop" / "__pycache__").exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        result = subprocess.run([*argv, "run", FIRST, "--config", self.config], cwd=self.root,
+                                env=self.env, check=True, capture_output=True, timeout=30)
+        report = json.loads(result.stdout)
+        task_entry = Path(report["worktree"]) / "scripts" / "agent.py"
+        status = subprocess.check_output([sys.executable, task_entry, "status"], env=self.env, cwd=report["worktree"])
+        self.assertEqual(json.loads(status), report)
+        self.assertEqual(self.git("-C", report["worktree"], "status", "--porcelain"), "")
+
+    def test_missing_check_program_waits_then_resumes_at_the_pinned_check(self):
+        executable = self.directory / ("check.cmd" if os.name == "nt" else "check")
+        self.ticket(FIRST, checks=[["git", "diff", "--check"], [str(executable)]])
+        self.settings["retryDelay"] = 0
+        self.commit()
+        waiting = self.invoke("run", FIRST)["tasks"][FIRST]
+        self.assertEqual(waiting["phase"], "environment")
+        self.assertIn("check", waiting["reason"])
+        self.assertEqual(waiting["usage"]["calls"], 1)
+        executable.write_text("@exit /b 0\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n")
+        executable.chmod(0o700)
+        task = self.invoke("resume")["tasks"][FIRST]
+        self.assertEqual(task["phase"], "approved")
+        self.assertEqual(task["reviewed_commit"], waiting["candidate"])
+        self.assertEqual([item["code"] for item in task["checks"]], [0, 127, 0])
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_invalid_limits_and_command_overrides_return_json_without_starting_tasks(self):
+        self.ticket(FIRST)
+        self.commit()
+        for key, value in (("commands", ["codex"]), ("budget", {"batch_usd": "bad"}),
+                           ("timeouts", {"test": -1}), ("retryDelay", -1),
+                           ("allowedModels", "demo"), ("models", {"review": "invalid"})):
+            with self.subTest(key=key):
+                original = self.settings
+                self.settings = {**original, key: value}
+                self.assertIn("error", self.invoke("check", FIRST, code=2))
+                self.settings = original
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.calls())
+
+    def test_release_budget_suspends_before_claiming_a_ci_fence(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.remote()
+        self.settings["budget"] = {"task_usd": 0.2}
+        task = self.invoke("run", FIRST, "--publish")["tasks"][FIRST]
+        self.assertEqual(task["phase"], "budget")
+        self.assertEqual(task["checkpoint"], "approved")
+        self.assertFalse(task["release_pending"])
+        self.assertFalse(task["owner"])
+        self.assertFalse(self.actions.exists())
+        self.assertEqual(self.invoke("retry")["usage"]["calls"], 2)
+        self.assertIn("error", self.invoke("check", FIRST, "--pub", code=2))
+
+    def test_lost_response_after_push_uses_observed_remote_and_never_repeats_it(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.remote("pending")
+        self.env["TASK_01"] = "interrupt-push"
+        pending = self.invoke("run", FIRST, "--publish")
+        merged = pending["tasks"][FIRST]["merge_commit"]
+        self.assertEqual(self.git("rev-parse", "origin/master"), merged)
+        self.assertEqual(self.invoke("resume")["tasks"][FIRST]["phase"], "ci")
+        self.ci.write_text("success")
+        self.assertEqual(self.invoke("resume")["tasks"][FIRST]["phase"], "done")
+        self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push"])
