@@ -91,3 +91,16 @@ Checks: [["python","-B","-m","unittest","verify.test_agent_acceptance"]]
 - Documentation: 见[协作手册](../../../docs/agents/collaboration.md)。用 `agent status BATCH` 检查阶段及待核验证据，恢复访问后 `agent resume BATCH`。原单卡批次发现新交付失败时，获授权后执行 `agent run CARD --publish` 重新固定该卡，再用 `agent retry BATCH` 修复仍失败且依赖满足的卡。
 - Media: 本轮只改任务控制器、文档和离线测试，不涉及视频生成、配音、合成或导出，速度、质量及音画同步测量不适用。
 - Risks: 仅使用临时仓库、本地裸库、假 CLI 和模拟 CI；未实跑 Windows、真实模型审批、外部远端、托管 CI 或 GPU。完整回归、正式审查、集成和推送由上层处理。
+
+## Implementation Report
+
+- Branch: codex/agent/09-verify-workflow
+- Commit: 8e4cb5f4ca182bb225608aafa7e0bf464beab610
+- 第五轮基线：`885cd536e4164b65c5dc07d2c6e7eed3fc9ca259`。按 Spec 复审发现，修复原卡批准后追加补证、原交付 CI 失败时无法重开的问题。
+- Changed files: `scripts/agent_loop/delivery.py`、`scripts/agent_loop/publication.py`、`verify/test_agent_workflow.py`、`docs/agents/collaboration.md`。
+- 复现与修复：原批次和丢失本地状态后重新授权的批次都曾因补证改变原卡而被 `git diff --exit-code` 阻断。现在重开前从当前主线读取原卡，验证补证历史及原已审提交、交接提交和合并提交。两个场景均从保留补证的最新主线修复，并关联原交付。
+- Checks run: macOS Python 3.10.22 `python -B -X utf8 -m unittest verify.test_agent_acceptance` 13 项通过。新增两项先失败，修复后与原卡篡改、原分支重开两项定向回归共 4 项通过。另用隔离仓库验证两次补证间有其他提交仍只重开一次，改写原卡和补证夹带文件均未重开或再次发布。`npm run check:docs` 核对 7 份文档和 19 个脚本，`git diff --check` 和暂存检查通过。
+- Minimality: 重开和交付复查共用主线证据读取，复用现有补证校验、三项提交比对与临时仓库夹具，无新增依赖或状态字段。
+- Documentation: [协作手册](../../../docs/agents/collaboration.md)说明合法补证后用 `agent retry BATCH` 修复原交付的 CI 失败，保留补证并重新审查。
+- Media: 仅涉及交付证据核验和测试，不涉及音视频生成、合成或导出，速度、质量和同步测量不适用。
+- Risks: 使用本地裸库、假 CLI 和模拟 CI。未实测 Windows、真实模型、托管 CI 或 GPU，正式审批仍交 Claude Code。

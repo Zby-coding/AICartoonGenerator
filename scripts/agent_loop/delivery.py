@@ -220,11 +220,15 @@ def mainline_delivery(root: Path, base: str, ticket: Ticket) -> dict:
     return historical(root, revision, ticket)
 
 
+def current_delivery(root: Path, base: str, path: str) -> dict:
+    ticket = current_ticket(root, base, path)
+    return mainline_delivery(root, base, ticket) if ticket else {}
+
+
 def newer_delivery(root: Path, base: str, path: str, merged: str) -> dict:
     if merged and latest_change(root, base, path) == merged:
         return {}
-    ticket = current_ticket(root, base, path)
-    evidence = mainline_delivery(root, base, ticket) if ticket else {}
+    evidence = current_delivery(root, base, path)
     if evidence.get("merge_commit") == merged:
         return {}
     if evidence.get("state") != "ci" or (merged and not _contains(root, evidence["merge_commit"], merged)):

@@ -138,11 +138,10 @@ def reopen(task):
     main = delivery.git(task.root, "rev-parse", f"refs/heads/{target}")
     require_current(task.root, target, main)
     delivery.git(task.root, "merge-base", "--is-ancestor", merged, main)
-    delivery.git(task.root, "diff", "--exit-code", merged, main, "--", f":(literal){task.ticket.path}")
+    evidence = delivery.current_delivery(task.root, main, task.ticket.path)
+    if not delivery.same_delivery(evidence, data):
+        raise ValueError("原卡交接与主线证据不符")
     if data.get("historical"):
-        evidence = delivery.historical(task.root, main, task.ticket)
-        if not delivery.same_delivery(evidence, data):
-            raise ValueError("原卡历史交接与主线证据不符")
         owned = data.get("historical_tree", False)
         if not owned:
             task.save(intent={"action": "prepare_repair", "sha": data["head_commit"]})
