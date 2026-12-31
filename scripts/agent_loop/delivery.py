@@ -125,18 +125,30 @@ def record_review(
     entry = git(worktree, "ls-tree", "-z", reviewed_commit, "--", f":(literal){ticket_path}")
     if not entry.startswith("100") or entry.partition("\t")[2] != ticket_path + "\0":
         raise ValueError("Expected the original tracked ticket")
-    original = _output(worktree, "git", "cat-file", "--filters", f"{reviewed_commit}:{ticket_path}")
+    source = f"{reviewed_commit}:{ticket_path}"
+    original = _output(worktree, "git", "cat-file", "--filters", source)
     _check_comments(original)
+    crlf = False
+    if b"\r\n" in original:
+        blob = _output(worktree, "git", "cat-file", "blob", source)
+        crlf = original != blob and original == blob.replace(b"\n", b"\r\n")
+        if crlf:
+            original = blob
+    append = record.replace(b"\n", b"\r\n") if crlf else record
     status = _status(worktree)
     content = path.read_bytes()
     if status:
-        if status not in (f" M {ticket_path}\0", f"M  {ticket_path}\0") or content != original + record:
+        suffix = record if content.endswith(record) else append
+        if status not in (f" M {ticket_path}\0", f"M  {ticket_path}\0") or not content.endswith(suffix):
             raise ValueError(f"Unexpected changes in {worktree}")
-    else:
-        if content != original:
-            raise ValueError("Original ticket changed")
+        content = content[:-len(suffix)]
+    if crlf:
+        content = content.replace(b"\r\n", b"\n")
+    if content != original:
+        raise ValueError("Original ticket changed")
+    if not status:
         with path.open("ab") as ticket:
-            ticket.write(record)
+            ticket.write(append)
     git(worktree, "add", "--", f":(literal){ticket_path}")
     tree = git(worktree, "write-tree")
     if _review_delta(worktree, ticket_path, reviewed_commit, tree) != record:

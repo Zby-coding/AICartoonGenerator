@@ -9,6 +9,8 @@ import sqlite3
 import time
 from uuid import uuid4
 
+from .commands import process_exited
+
 
 _METRICS = ("input_tokens", "output_tokens", "cached_input_tokens", "cost_usd")
 _COMPLETED = ("done", "completed")
@@ -153,29 +155,9 @@ def _mainline(batch: sqlite3.Row) -> tuple:
 
 
 def _owner_exited(holder: dict) -> bool:
-    pid = holder.get("pid")
     if not holder.get("owner") or holder.get("node") != socket.gethostname():
         return False
-    if type(pid) is not int or pid <= 0:
-        return False
-    if os.name == "nt":
-        import _winapi
-
-        try:
-            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
-        except OSError as error:
-            return error.winerror == 87
-        try:
-            return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_OBJECT_0
-        finally:
-            _winapi.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    except OSError:
-        return False
-    return False
+    return process_exited(holder.get("pid"))
 
 
 class Store:

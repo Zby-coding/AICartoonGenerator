@@ -6,6 +6,51 @@ on:
   pull_request:
 
 jobs:
+  agents:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Run agent tests and require Windows PowerShell regressions
+        shell: python
+        env:
+          PYTHONUTF8: "1"
+          PYTHONDONTWRITEBYTECODE: "1"
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: |
+          import os
+          import sys
+          import unittest
+
+          class Results(unittest.TextTestResult):
+              powershell = 0
+
+              def addSuccess(self, test):
+                  super().addSuccess(test)
+                  if test.__module__ == "test_agent_loop":
+                      self.powershell += 1
+
+          if __name__ == "__main__":
+              sys.path.insert(0, os.getcwd())
+              loader = unittest.defaultTestLoader
+              suite = loader.discover("verify", pattern="test_agent*.py")
+              result = unittest.TextTestRunner(verbosity=2, resultclass=Results).run(suite)
+              if os.environ["RUNNER_OS"] == "Windows":
+                  from test_agent_loop import AgentLoopTests
+                  expected = len(loader.getTestCaseNames(AgentLoopTests))
+                  print(f"Windows PowerShell passed {result.powershell}/{expected}")
+                  if not expected or result.powershell != expected:
+                      raise SystemExit("Windows PowerShell regression suite incomplete")
+              sys.exit(not result.wasSuccessful())
+
   check:
     runs-on: windows-latest
     steps:

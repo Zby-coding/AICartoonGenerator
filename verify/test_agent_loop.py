@@ -423,7 +423,7 @@ exit 0
         hook = self.repo / ".git/hooks/pre-commit"
         hook.write_text(
             "#!/bin/sh\nif grep -q '^Verdict: APPROVED' \"$AGENT_TEST_TICKET\"; then\n"
-            f"  {change}\nfi\n", "utf8"
+            f"  {change}\nfi\n", "utf8", newline="\n"
         )
         result = self.run_loop()
         self.assertNotEqual(result.returncode, 0)
