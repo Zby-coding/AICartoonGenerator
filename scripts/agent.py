@@ -14,7 +14,7 @@ sys.dont_write_bytecode = True
 
 from agent_loop.delivery import ci_status, git, historical
 from agent_loop.publication import ci_options, require_current
-from agent_loop.state import Store
+from agent_loop.state import Store, validate_budget
 from agent_loop.tickets import load_tickets, ordered
 from agent_loop.workflow import drive, model_options
 
@@ -30,10 +30,11 @@ def arguments():
     for action in ("check", "run", "status", "pause", "resume", "retry", "stop", "report"):
         command = actions.add_parser(action, allow_abbrev=False)
         command.add_argument("--state-dir", type=Path)
+        if action in ("check", "run", "resume"):
+            command.add_argument("--config", type=Path)
         if action in ("check", "run"):
             command.add_argument("selector")
             command.add_argument("--base-ref", default="master")
-            command.add_argument("--config", type=Path)
             command.add_argument("--max-rounds", type=int, choices=range(1, 11))
             command.add_argument("--publish", action="store_true")
         else:
@@ -63,7 +64,8 @@ def settings(root, base, local):
         else:
             config[key] = value
     config.pop("publish", None)
-    for key in ("commands", "budget", "timeouts", "concurrency", "models", "review"):
+    validate_budget(config.get("budget", {}))
+    for key in ("commands", "timeouts", "concurrency", "models", "review"):
         if not isinstance(config.get(key, {}), dict):
             raise ValueError(f"{key} 必须是 JSON 对象")
     for name, value in config.get("models", {}).items():
@@ -73,7 +75,7 @@ def settings(root, base, local):
         values = config.get(key, [])
         if not isinstance(values, list) or not all(isinstance(item, str) and item.strip() for item in values):
             raise ValueError(f"{key} 必须是字符串数组")
-    for name, value in [*config.get("budget", {}).items(), *config.get("timeouts", {}).items(),
+    for name, value in [*config.get("timeouts", {}).items(),
                         ("retryDelay", config.get("retryDelay", 1))]:
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             raise ValueError(f"无效配置值 {name}")
@@ -114,10 +116,9 @@ def unavailable(ticket, config):
     platform = {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
     if ticket.platform.lower() not in ("", "any", platform, sys.platform):
         return f"需要平台 {ticket.platform}"
-    if "resources" in config:
-        missing = set(ticket.resources) - set(config["resources"])
-        if missing:
-            return f"等待资源 {sorted(missing)}"
+    missing = set(ticket.resources).difference(config.get("resources", []))
+    if missing:
+        return f"等待资源 {sorted(missing)}"
     for role, name in (("implementation", "codex"), ("review", "claude")):
         try:
             model_options(ticket, role, config)
@@ -284,6 +285,15 @@ def main():
         if args.action == "status":
             return reader.report(batch)
         store = Store(directory)
+        if args.action == "resume" and args.config:
+            if not args.batch:
+                raise ValueError("调整预算必须指定批次")
+            local = outside(args.config.resolve(), trees)
+            overrides = json.loads(local.read_text(encoding="utf-8-sig"))
+            if not isinstance(overrides, dict):
+                raise ValueError("配置必须是 JSON 对象")
+            store.raise_budget(batch, overrides.get("budget", {}))
+            saved = store.read(batch)
         if args.action in ("pause", "stop"):
             store.control(batch, args.action)
         if args.action in ("resume", "retry"):
