@@ -131,3 +131,15 @@ Checks: [["python","-B","-m","unittest","verify.test_agent_acceptance"]]
 - Documentation: [协作手册](../../../docs/agents/collaboration.md)说明中断修复连续查询失败时保留的证据，恢复访问后用 `agent resume BATCH` 接续。
 - Media: 仅修改恢复流程与离线验收，不涉及音视频生成、合成或导出，速度、质量和同步测量不适用。
 - Risks: 隔离仓库、假 CLI 与模拟 CI，未实测 Windows、托管 CI、真实模型或 GPU，正式审批仍交 Claude Code。
+
+## Implementation Report
+
+- Branch: codex/agent/09-verify-workflow
+- Commit: 70f5ca009dac88913c208e57d16125945f696a78
+- 第八轮基线：`d4ae7da3c213d39dc73e66e324e55acb3e87fe40`。按 Spec 复核修复重开命令发出前 Git 查询超时清空原失败 CI 的问题。
+- Changed files: `scripts/agent_loop/publication.py`、`scripts/agent_loop/workflow.py`、`verify/test_agent_acceptance.py`、`docs/agents/collaboration.md`。
+- Checks run: macOS Python 3.10.22 新增证据断言先失败，修复后 3 项定向回归和 `python -B -X utf8 -m unittest verify.test_agent_acceptance` 15 项均通过。另用隔离 CLI 连续模拟 4 次超时，status 与 result.json 均保留同一合并的失败检查，CI 转绿后未重开或再次发布。`npm run check:docs` 通过 7 份文档和 19 个脚本，工作树和暂存检查通过。
+- Minimality: 复用历史等待处理和已存的 CI 记录。仅保留与合并提交匹配的失败证据，阶段仍限制发布，恢复时重新查询。
+- Documentation: [协作手册](../../../docs/agents/collaboration.md)说明等待时保留的失败记录及 `agent resume BATCH` 复查要求。
+- Media: 只涉及查询恢复和报告，无音视频生成、合成或导出，速度、质量和同步测量不适用。
+- Risks: 使用临时仓库、假 CLI 和模拟 CI，未实测 Windows、托管 CI、真实模型或 GPU，正式审批仍交 Claude Code。
