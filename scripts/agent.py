@@ -12,7 +12,7 @@ from uuid import uuid4
 
 sys.dont_write_bytecode = True
 
-from agent_loop.delivery import approval_paths, git, historical
+from agent_loop.delivery import approval_paths, git, mainline_delivery, same_delivery
 from agent_loop.publication import observe_ci, refresh_delivery, require_current
 from agent_loop.state import Store, validate_budget
 from agent_loop.tickets import card_header, current_ticket, load_tickets, ordered
@@ -145,7 +145,11 @@ def history(root, info, ticket):
         if ticket.verdict or re.search(r"(?im)^##\s+(?:Implementation Report|(?:Claude )?Review)\b", ticket.content):
             return {"phase": "manual", "reason": "已有实现或审查记录，待 Claude 核实分支、提交和交接归属"}
         return {}
-    evidence = historical(root, info["base"], ticket)
+    try:
+        evidence = mainline_delivery(root, info["base"], ticket)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        detail = (error.stderr or b"").decode("utf-8", errors="replace").strip()
+        return {"phase": "manual", "reason": f"请 Claude 核实历史审查 {error} {detail}".strip()}
     if evidence["state"] != "ci":
         return {"phase": "manual", "reason": f"请 Claude 核实历史审查 {evidence['reason']}"}
     return {**evidence, "historical": True, **observe_ci(root, info, evidence["merge_commit"], ticket.path)}
@@ -155,14 +159,14 @@ def recent_delivery(root, info, known, observations):
     for path in approval_paths(root, info["base"]):
         if path in known:
             return
-        if not git(root, "ls-tree", info["base"], "--", f":(literal){path}"):
-            continue
-        ticket = current_ticket(root, info["base"], path)
-        if ticket:
-            evidence = history(root, info, ticket)
-            if evidence.get("historical"):
-                observations[path] = evidence
-                return
+        exists = git(root, "ls-tree", info["base"], "--", f":(literal){path}")
+        ticket = current_ticket(root, info["base"], path) if exists else None
+        evidence = history(root, info, ticket) if ticket else {}
+        if not evidence.get("historical"):
+            evidence = {"phase": "ci", "release_pending": True, "ci": None, "merge_commit": "",
+                        "reason": "最近主线交接待核实：" + evidence.get("reason", "缺少原卡或批准记录")}
+        observations[path] = evidence
+        return
 
 
 def preflight(root, info, reader, *, publishing=False):
@@ -260,16 +264,27 @@ def existing_batch(root, reader, plan, tickets):
     store = Store(reader.directory)
     for number, ticket in pinned.items():
         task = prior["tasks"].get(ticket.path)
-        if not task or task["owner"]:
+        if not task or task["owner"] or task.get("publish"):
             continue
         if task["phase"] not in ("approved", "ready", "waiting") and not task.get("historical"):
             continue
-        if ticket.content == tickets[number].content and allows_publish(ticket) and not task["publish"]:
-            reason = unavailable(ticket, info["config"], publish=True)
-            if reason:
-                store.save(prior["id"], ticket.path, reason=reason)
-            else:
-                store.save(prior["id"], ticket.path, publish=True, publish_grant=plan["info"]["base"])
+        current = tickets.get(number)
+        if not current or current.path != ticket.path or current.branch != task["branch"]:
+            continue
+        if not current.content.startswith(ticket.content) or not allows_publish(current):
+            continue
+        if task.get("historical"):
+            evidence = mainline_delivery(root, plan["info"]["base"], current)
+            if not same_delivery(evidence, task):
+                continue
+            pinned[number] = current
+        elif ticket.content != current.content:
+            continue
+        reason = unavailable(current, info["config"], publish=True)
+        if reason:
+            store.save(prior["id"], ticket.path, reason=reason)
+        else:
+            store.save(prior["id"], ticket.path, publish=True, publish_grant=plan["info"]["base"])
     return drive(root, store, prior["id"], pinned, external=plan["completed"])
 
 
@@ -292,6 +307,11 @@ def resume(root, store, saved, retry):
     selected = saved["tasks"]
     refresh = set()
     for path, task in selected.items():
+        if task.get("historical") and task.get("publish_grant") and task["publish"]:
+            granted = current_ticket(root, task["publish_grant"], path)
+            if not granted or granted.branch != task["branch"]:
+                raise ValueError(f"无法核实原卡发布授权 {path}")
+            tickets[granted.number] = granted
         if task["owner"] or retry:
             continue
         if task["phase"] == "environment" and task.get("checkpoint") == "testing":

@@ -3,8 +3,12 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 
 from scripts.agent_loop.commands import active
+from scripts.agent_loop.state import Store
+from scripts.agent_loop.tickets import load_tickets
+from scripts.agent_loop.workflow import drive
 from verify.test_agent_workflow import FIRST, ISSUES, SECOND, WorkflowFixture
 
 
@@ -170,7 +174,7 @@ class AcceptanceTests(WorkflowFixture):
         self.assertIn(implementation, self.calls()[1][2])
         self.assertEqual([call[0] for call in self.calls()], ["codex", "codex", "claude", "claude", "claude"])
 
-    def test_restart_accounts_flushed_usage_before_another_model_call(self):
+    def interrupted_batch(self):
         self.ticket(FIRST, "Publish: false")
         self.ticket(SECOND, "Priority: 100")
         self.commit()
@@ -178,10 +182,32 @@ class AcceptanceTests(WorkflowFixture):
         dirt = self.root / "busy"
         dirt.touch()
         self.settings["concurrency"] = {"implementation": 1}
-        self.settings["budget"] = {"batch_tokens": 10}
         stopped = self.interrupt("usage", "run", ISSUES, "--publish")
         self.assertEqual(stopped["tasks"][SECOND]["phase"], "environment")
         dirt.unlink()
+        return stopped
+
+    def test_restart_isolates_a_conflicting_command_log_without_losing_its_intent(self):
+        stopped = self.interrupted_batch()
+        intent = stopped["tasks"][FIRST]["intent"]
+        log = Path(intent["log"] + ".json")
+        metadata = json.loads(log.read_text("utf-8"))
+        metadata["sha"] = "0" * 40
+        log.write_text(json.dumps(metadata), encoding="utf-8")
+        resumed = self.invoke("resume", stopped["id"])
+        task = resumed["tasks"][FIRST]
+        self.assertEqual(task["phase"], "manual")
+        self.assertIn("检查点冲突", task["reason"])
+        self.assertEqual(task["intent"], intent)
+        self.assertEqual(json.loads(log.read_text("utf-8")), metadata)
+        self.assertEqual(resumed["tasks"][SECOND]["phase"], "done")
+        self.assertEqual(self.invoke("resume", stopped["id"]), resumed)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.actions.read_text().splitlines(), ["02 merge", "02 push"])
+
+    def test_restart_accounts_flushed_usage_before_another_model_call(self):
+        self.settings["budget"] = {"batch_tokens": 10}
+        stopped = self.interrupted_batch()
         log = stopped["tasks"][FIRST]["intent"]["log"]
         self.assertNotIn("usage", json.loads(Path(log + ".json").read_text("utf-8")))
         result = self.invoke("resume", stopped["id"])
@@ -206,6 +232,26 @@ class AcceptanceTests(WorkflowFixture):
         self.git("push", "origin", pending["branch"])
         self.ci.write_text("success")
         stopped = self.interrupt("cleanup", "resume", pending["id"])
+        tickets = load_tickets(self.root, stopped["info"]["base"], FIRST)
+        check_output = subprocess.check_output
+
+        def timeout_on_history(argv, **kwargs):
+            if argv[:2] == ["git", query]:
+                raise subprocess.TimeoutExpired(argv, 30)
+            return check_output(argv, **kwargs)
+
+        with (self.root / FIRST).open("a", encoding="utf-8") as card:
+            card.write("\n## Implementation Report\n- Checks run: 补录离线验证结果\n")
+        self.commit()
+        self.git("push", "origin", "master")
+        for query in ("log", "show"):
+            with patch("subprocess.check_output", timeout_on_history):
+                blocked = drive(self.root, Store(self.state), stopped["id"], tickets)["tasks"][FIRST]
+            self.assertEqual(blocked["phase"], "ci")
+            self.assertTrue(blocked["release_pending"])
+            self.assertTrue(blocked["publish"])
+            self.assertEqual(blocked["cleanup"], "pending")
+            self.assertEqual(blocked["intent"], stopped["tasks"][FIRST]["intent"])
         self.ci.write_text("offline")
         task = self.invoke("resume", stopped["id"])["tasks"][FIRST]
         self.assertEqual(task["phase"], "ci")
