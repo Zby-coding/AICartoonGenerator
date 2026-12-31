@@ -118,3 +118,16 @@ Checks: [["python","-B","-m","unittest","verify.test_agent_acceptance"]]
 - Documentation: [协作手册](../../../docs/agents/collaboration.md)说明补证标题另起一行，查询超时恢复后先执行 `agent resume BATCH`，确认失败再执行 `agent retry BATCH`。
 - Media: 仅涉及 Git 交付证据及批次恢复，不改变音视频生成、合成或导出，速度、质量和同步测量不适用。
 - Risks: 仅用本地临时仓库、假 CLI 与模拟 CI 验证。未实测 Windows、托管 CI、真实模型或 GPU，正式审批仍交 Claude Code。
+
+## Implementation Report
+
+- Branch: codex/agent/09-verify-workflow
+- Commit: 9d768c95fe0de5cd0fb15eddef434a35f3ec04b1
+- 第七轮基线：`256b658fc2622245726acbc790e398027069ed11`。按双轴复核共同发现修复重开中断后连续 Git 查询超时丢失操作记录的问题。
+- Changed files: `scripts/agent_loop/publication.py`、`scripts/agent_loop/workflow.py`、`verify/test_agent_acceptance.py`、`verify/test_agent_workflow.py`、`docs/agents/collaboration.md`。
+- 复现与修复：任务分支快进后中断，获锁核验超时再遇恢复预检超时，原先会从 repair 退回 ci。现在保留原阶段、意图、失败 CI 及发布限制，交付发生变化仍走原有核验逻辑。
+- Checks run: macOS Python 3.10.22 新增中断回归先失败，修复后与上轮两项共 3 项通过。`python -B -X utf8 -m unittest verify.test_agent_acceptance` 15 项全部通过。另在合法补证后中断，通过 CLI 连续模拟 4 次查询超时，再恢复两次，原失败证据一致且只重开一次。`npm run check:docs` 核对 7 份文档和 19 个脚本，工作树及暂存差异检查通过。
+- Minimality: 预检与获锁核验共用等待处理，复用已有中断夹具、轮询时间和操作意图，无新增存储或依赖。
+- Documentation: [协作手册](../../../docs/agents/collaboration.md)说明中断修复连续查询失败时保留的证据，恢复访问后用 `agent resume BATCH` 接续。
+- Media: 仅修改恢复流程与离线验收，不涉及音视频生成、合成或导出，速度、质量和同步测量不适用。
+- Risks: 隔离仓库、假 CLI 与模拟 CI，未实测 Windows、托管 CI、真实模型或 GPU，正式审批仍交 Claude Code。
