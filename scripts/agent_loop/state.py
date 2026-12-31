@@ -21,6 +21,33 @@ def _cost(calls: list[sqlite3.Row]) -> Decimal:
     return sum((Decimal(str(call["cost_usd"] or 0)) for call in calls), Decimal(0))
 
 
+def validate_budget(limits: dict) -> None:
+    if not isinstance(limits, dict):
+        raise ValueError("budget 必须是 JSON 对象")
+    for key, value in limits.items():
+        if key not in ("task_tokens", "batch_tokens", "task_usd", "batch_usd"):
+            raise ValueError(f"未知预算 {key}")
+        if type(value) is int and value >= 0:
+            continue
+        if key.endswith("_usd") and type(value) is float and 0 <= value < float("inf"):
+            continue
+        raise ValueError(f"无效预算 {key}")
+
+
+def _reached(calls: list[sqlite3.Row], path: str, limits: dict) -> set[str]:
+    reached = set()
+    task_calls = [call for call in calls if call["path"] == path]
+    for scope, rows in (("task", task_calls), ("batch", calls)):
+        tokens = f"{scope}_tokens"
+        usd = f"{scope}_usd"
+        used = sum((row["input_tokens"] or 0) + (row["output_tokens"] or 0) for row in rows)
+        if tokens in limits and used >= limits[tokens]:
+            reached.add(tokens)
+        if usd in limits and _cost(rows) >= Decimal(str(limits[usd])):
+            reached.add(usd)
+    return reached
+
+
 def _totals(calls: list[sqlite3.Row]) -> dict:
     totals = {"calls": len(calls), "seconds": sum(call["seconds"] for call in calls)}
     for key in _METRICS:
@@ -367,16 +394,35 @@ class Store:
     def budget_reached(self, batch_id: str, path: str, limits: dict) -> bool:
         with self._transaction() as db:
             calls = db.execute("SELECT * FROM calls WHERE batch_id = ?", (batch_id,)).fetchall()
-        task_calls = [call for call in calls if call["path"] == path]
-        for scope, rows in (("task", task_calls), ("batch", calls)):
-            tokens = limits.get(f"{scope}_tokens")
-            usd = limits.get(f"{scope}_usd")
-            used = sum((row["input_tokens"] or 0) + (row["output_tokens"] or 0) for row in rows)
-            if tokens is not None and used >= tokens:
-                return True
-            if usd is not None and _cost(rows) >= Decimal(str(usd)):
-                return True
-        return False
+        return bool(_reached(calls, path, limits))
+
+    def raise_budget(self, batch_id: str, updates: dict) -> None:
+        validate_budget(updates)
+        if not updates:
+            raise ValueError("必须提供非空 budget")
+        with self._transaction(write=True) as db:
+            batch = self._read(db, batch_id)
+            limits = batch["info"]["config"].get("budget", {})
+            paused = [path for path, task in batch["tasks"].items()
+                      if not task["owner"] and (task["phase"] == "budget" or task.get("cleanup") == "budget")]
+            calls = db.execute("SELECT * FROM calls WHERE batch_id = ?", (batch_id,)).fetchall()
+            reached = set().union(*(_reached(calls, path, limits) for path in paused))
+            for key, value in updates.items():
+                if key not in limits or value < limits[key] or (value != limits[key] and key not in reached):
+                    raise ValueError(f"只能上调已触发的预算 {key}")
+            limits.update(updates)
+            db.execute("UPDATE batches SET info = ? WHERE id = ?", (json.dumps(batch["info"]), batch_id))
+            for path in paused:
+                if _reached(calls, path, limits):
+                    continue
+                task = json.loads(self._owned(db, batch_id, path)["data"])
+                if task["phase"] == "budget":
+                    task["phase"] = task.pop("checkpoint")
+                else:
+                    task["cleanup"] = "pending"
+                task["reason"] = ""
+                db.execute("UPDATE tasks SET data = ? WHERE batch_id = ? AND path = ?",
+                           (json.dumps(task), batch_id, path))
 
     def report(self, batch_id: str) -> dict:
         with self._transaction(write=not self.readonly) as db:
