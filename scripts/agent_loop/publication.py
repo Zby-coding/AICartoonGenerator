@@ -1,5 +1,6 @@
 from functools import partial
 import json
+import subprocess
 import time
 
 from . import delivery
@@ -18,6 +19,20 @@ def ci_options(config):
     if command:
         options["runner"] = partial(delivery.workflow_runs, command=command)
     return options
+
+
+def ci_phase(ci):
+    return {"done": "done", "pending": "ci", "reopen": "reopened"}[ci["state"]]
+
+
+def observe_ci(root, info, merged):
+    try:
+        ci = delivery.ci_status(root, info["target"], merged, **ci_options(info["config"]))
+        phase = ci_phase(ci)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        return {"phase": "ci", "ci": None, "release_pending": True, "reason": f"主线 CI 待核实 {error}"}
+    reason = {"done": "历史交付", "ci": "等待必要 CI 通过", "reopened": f"主线 {merged} CI 失败，待核实修复授权"}
+    return {"phase": phase, "ci": ci, "release_pending": phase != "done", "reason": reason[phase]}
 
 
 def release(task):
@@ -62,15 +77,27 @@ def publish(task):
 def verify_ci(task):
     data = task.data
     merged = data["merge_commit"]
-    ci = delivery.ci_status(task.root, task.info["target"], merged, **ci_options(task.config))
-    if ci["state"] == "done":
-        task.finish("done", ci=ci, release_pending=False, cleanup="pending" if data["publish"] else None)
-    elif ci["state"] == "reopen":
+    if data.get("historical") or data.get("cleanup"):
+        observed = observe_ci(task.root, task.info, merged)
+        ci = observed["ci"]
+        if ci is None:
+            task.save(**observed, polled=time.time())
+            return
+    else:
+        ci = delivery.ci_status(task.root, task.info["target"], merged, **ci_options(task.config))
+    phase = ci_phase(ci)
+    if phase == "done":
+        cleanup = data.get("cleanup")
+        if not cleanup and data["publish"] and not data.get("historical"):
+            cleanup = "pending"
+        task.finish("done", ci=ci, release_pending=False, cleanup=cleanup)
+    elif phase == "reopened":
         if data["phase"] == "reopened" and task.retry and data["publish"]:
             task.finish("repair", ci=ci, release_pending=True)
         else:
+            action = "retry 在原卡修复" if data["publish"] else "缺少原卡修复授权，请 Claude 核实"
             task.finish("reopened", ci=ci, release_pending=True, polled=time.time(),
-                        reason=f"主线 {merged} CI 失败，resume 复查，retry 在原卡修复")
+                        reason=f"主线 {merged} CI 失败，resume 复查，{action}")
     else:
         task.finish("ci", ci=ci, release_pending=True, polled=time.time(), reason="等待必要 CI 通过")
 
@@ -78,22 +105,40 @@ def verify_ci(task):
 def reopen(task):
     data = task.data
     merged = data["merge_commit"]
+    if not data["publish"]:
+        raise ValueError("缺少原卡修复授权")
     if data["rounds"] >= task.info["max_rounds"]:
         raise ValueError("CI 修复需要再次审查，已达总轮次上限")
-    require_current(task.root, task.info["target"], merged)
+    target = task.info["target"]
+    main = delivery.git(task.root, "rev-parse", f"refs/heads/{target}")
+    require_current(task.root, target, main)
+    delivery.git(task.root, "merge-base", "--is-ancestor", merged, main)
+    delivery.git(task.root, "diff", "--exit-code", merged, main, "--", f":(literal){task.ticket.path}")
+    if data.get("historical"):
+        evidence = delivery.historical(task.root, main, task.ticket)
+        if any(evidence.get(key) != data[key] for key in ("reviewed_commit", "head_commit", "merge_commit")):
+            raise ValueError("原卡历史交接与主线证据不符")
+        owned = data.get("historical_tree", False)
+        if not owned:
+            task.save(intent={"action": "prepare_repair", "sha": data["head_commit"]})
+        delivery.prepare_repair(task.root, task.tree, task.ticket.branch, data["head_commit"], owned=owned)
+        if not owned:
+            task.verify(data["head_commit"])
+            task.save(base=delivery.git(task.root, "rev-parse", merged + "^1"), historical_tree=True, intent=None)
     head = delivery.verify_worktree(task.tree, task.ticket.branch, data["head_commit"])
-    if head == data["head_commit"]:
-        published = delivery.release_state(task.root, release(task), authorized=data["publish"], merge_commit=merged)
-        if published["state"] != "ci":
-            raise ValueError("原交接提交尚未发布")
-        result = task.release_call("reopen", f"确认原卡主线 CI 失败，仅在任务树执行 git merge --ff-only {merged}", head)
+    if head == data["head_commit"] and head != main:
+        if not data.get("historical"):
+            published = delivery.release_state(task.root, release(task), authorized=True, merge_commit=merged)
+            if published["state"] != "ci":
+                raise ValueError("原交接提交尚未发布")
+        result = task.release_call("reopen", f"确认原卡主线 CI 失败，仅在任务树执行 git merge --ff-only {main}", head)
         if delivery.verify_worktree(task.tree, task.ticket.branch, head) == head:
             task.no_progress("reopen", result)
-    elif not data.get("intent"):
+    elif head != data["head_commit"] and (data.get("intent") or {}).get("operation") != "reopen":
         raise ValueError("重开前任务分支已移动")
-    task.verify(merged)
+    task.verify(main)
     previous = {key: data[key] for key in ("base", "reviewed_commit", "head_commit", "merge_commit", "ci")}
-    task.finish("implementation", base=merged, start=merged, review_start=data["rounds"],
+    task.finish("implementation", base=main, start=main, review_start=data["rounds"], historical=False, cleanup=None,
                 reopened=[*data.get("reopened", []), previous], merge_commit="", ci=None,
                 feedback="修复原卡主线 CI 失败 " + json.dumps(data["ci"], ensure_ascii=False), check_failures={})
 
@@ -114,7 +159,6 @@ def cleanup(task):
     if step["state"] == "absent":
         task.finish("done", cleanup="absent")
     elif step["state"] in ("pending", "reopen"):
-        phase = "ci" if step["state"] == "pending" else "reopened"
-        task.finish(phase, ci=step, release_pending=True, polled=time.time(), reason="必要 CI 结论已变化")
+        task.finish(ci_phase(step), ci=step, release_pending=True, polled=time.time(), reason="必要 CI 结论已变化")
     else:
         raise ValueError(f"待核实清理 {step['state']}")

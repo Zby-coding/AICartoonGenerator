@@ -107,9 +107,9 @@ class AcceptanceTests(WorkflowFixture):
         self.assertEqual(self.invoke("run", old)["usage"]["calls"], 0)
         self.assertFalse(self.calls("01") or self.calls("03"))
 
-    def interrupt(self, stage):
+    def interrupt(self, stage, *command):
         self.env["HOLD_AFTER"] = stage
-        worker = subprocess.Popen(self.command("run", FIRST, "--publish"), cwd=self.root, env=self.env,
+        worker = subprocess.Popen(self.command(*(command or ("run", FIRST, "--publish"))), cwd=self.root, env=self.env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
         try:
             deadline = time.monotonic() + 60
@@ -124,12 +124,12 @@ class AcceptanceTests(WorkflowFixture):
             task = stopped["tasks"][FIRST]
             self.assertEqual(task["pid"], worker.pid)
             self.assertTrue(task["owner"])
-            if stage == "push":
-                self.assertEqual(task["intent"]["operation"], "push")
+            if stage in ("push", "cleanup"):
+                self.assertEqual(task["intent"]["operation"], stage)
                 self.assertEqual(self.git("rev-parse", "origin/master"), task["merge_commit"])
                 self.assertTrue(active(Path(task["intent"]["log"])))
             else:
-                self.assertEqual(task["phase"], stage)
+                self.assertEqual(task["phase"], "implementation" if stage == "usage" else stage)
         finally:
             (self.directory / "continue").touch()
         log = (task.get("intent") or {}).get("log")
@@ -169,6 +169,44 @@ class AcceptanceTests(WorkflowFixture):
         self.assertEqual(self.git("rev-parse", task["reviewed_commit"] + "^"), implementation)
         self.assertIn(implementation, self.calls()[1][2])
         self.assertEqual([call[0] for call in self.calls()], ["codex", "codex", "claude", "claude", "claude"])
+
+    def test_restart_accounts_flushed_usage_before_another_model_call(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.remote()
+        self.settings["budget"] = {"batch_tokens": 10}
+        stopped = self.interrupt("usage")
+        log = stopped["tasks"][FIRST]["intent"]["log"]
+        self.assertNotIn("usage", json.loads(Path(log + ".json").read_text("utf-8")))
+        result = self.invoke("resume", stopped["id"])
+        task = result["tasks"][FIRST]
+        self.assertEqual(task["phase"], "budget")
+        self.assertEqual(task["checkpoint"], "review")
+        self.assertEqual(task["checks"][0]["code"], 0)
+        usage = result["usage"]
+        self.assertEqual((usage["calls"], usage["input_tokens"], usage["output_tokens"]), (1, 8, 2))
+        self.assertIsNone(usage["cost_usd"])
+        self.assertEqual(self.invoke("resume", stopped["id"])["usage"], usage)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_restart_during_cleanup_rechecks_delivery_before_trusting_done(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.remote("pending")
+        self.settings["technicalRetries"] = 0
+        pending = self.invoke("run", FIRST, "--publish")
+        self.git("push", "origin", pending["branch"])
+        self.ci.write_text("success")
+        stopped = self.interrupt("cleanup", "resume", pending["id"])
+        self.ci.write_text("offline")
+        task = self.invoke("resume", stopped["id"])["tasks"][FIRST]
+        self.assertEqual(task["phase"], "ci")
+        self.assertTrue(task["release_pending"])
+        self.ci.write_text("success")
+        done = self.invoke("resume", stopped["id"])
+        self.assertEqual(done["tasks"][FIRST]["cleanup"], "absent")
+        self.assertEqual(self.invoke("resume", stopped["id"]), done)
+        self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push", "01 cleanup"])
 
     def test_restart_after_review_commit_reuses_the_exact_handoff(self):
         self.ticket(FIRST)

@@ -10,6 +10,7 @@ import time
 from uuid import uuid4
 
 from .commands import process_exited
+from .reporting import markdown
 
 
 _METRICS = ("input_tokens", "output_tokens", "cached_input_tokens", "cost_usd")
@@ -118,49 +119,6 @@ def _single_result(report: dict) -> dict:
     }
 
 
-def _usage_lines(record: dict) -> list[str]:
-    usage = record["usage"]
-    lines = []
-    for stage, seconds in record["stage_seconds"].items():
-        duration = "未知" if seconds is None else f"{seconds:.2f} 秒"
-        lines.append(f"- {stage} 耗时 {duration}")
-    for name, stats in [("合计", usage), *usage["roles"].items()]:
-        incoming, outgoing, cached, cost = (
-            stats[key] if stats[key] is not None else "未知" for key in _METRICS
-        )
-        lines.append(
-            f"- {name} 调用 {stats['calls']} 次，耗时 {stats['seconds']:.2f} 秒，"
-            f"输入 {incoming}，输出 {outgoing}，缓存 {cached}，费用（USD）{cost}"
-        )
-    return lines
-
-
-def _markdown(report: dict) -> str:
-    progress = report["progress"]
-    review = report["review"]
-    rate = f"{review['first_pass_rate']:.0%}" if review["reviewed"] else "未知"
-    average = f"{review['average_reworks']:.2g}" if review["reviewed"] else "未知"
-    lines = [
-        f"# 需求批次 {report['id']}（{report['control']}）", "",
-        f"- 共 {progress['total']}，已完成 {progress['completed']}，执行中 {progress['running']}，"
-        f"等待 {progress['waiting']}，异常 {progress['failed']}",
-        f"- 首轮通过率 {rate}，平均返工 {average} 次",
-        *_usage_lines(report),
-    ]
-    for path, task in report["tasks"].items():
-        lines.extend(["", f"## {path}", "", f"- 阶段 {task['phase']}，审查 {task.get('rounds', 0)} 轮"])
-        if task["owner"]:
-            resources = ", ".join(task["resources"])
-            lines.append(f"- {task['stage']} · {task['node']} PID {task['pid']} · {resources}")
-        if task["release_pending"]:
-            lines.append("- 等待主线 CI 通过，暂停其他任务发布")
-        for field in ("reviewed_commit", "head_commit", "merge_commit", "ci", "logs", "reason", "error"):
-            if task.get(field):
-                lines.append(f"- {field} {task[field]}")
-        lines.extend(_usage_lines(task))
-    return "\n".join(lines) + "\n"
-
-
 def _checkpoint(row: sqlite3.Row, *, interrupted=False) -> dict:
     task = json.loads(row["data"])
     timings = task.setdefault("stage_seconds", {})
@@ -219,6 +177,12 @@ class Store:
                 )
             """)
             db.execute("CREATE INDEX IF NOT EXISTS task_history ON tasks(path, claimed DESC)")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS mainline_ci (
+                    root TEXT, target TEXT, path TEXT, evidence TEXT NOT NULL,
+                    PRIMARY KEY (root, target, path)
+                )
+            """)
 
     @contextmanager
     def _transaction(self, *, write=False):
@@ -249,6 +213,31 @@ class Store:
         with self._transaction() as db:
             row = db.execute("SELECT id FROM batches ORDER BY rowid DESC LIMIT 1").fetchone()
             return row["id"] if row else ""
+
+    def pending_ci(self, info):
+        if not self.database.exists():
+            return {}
+        with self._transaction() as db:
+            return self._pending_ci(db, info)
+
+    def _pending_ci(self, db, info):
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'mainline_ci'").fetchone():
+            return {}
+        rows = db.execute("SELECT path, evidence FROM mainline_ci WHERE root = ? AND target = ?",
+                          (info["root"], info["target"]))
+        return {row["path"]: json.loads(row["evidence"]) for row in rows}
+
+    def observe_ci(self, info, observations):
+        if not observations:
+            return
+        with self._transaction(write=True) as db:
+            for path, evidence in observations.items():
+                key = info["root"], info["target"], path
+                if evidence.get("release_pending"):
+                    db.execute("INSERT OR REPLACE INTO mainline_ci VALUES (?, ?, ?, ?)",
+                               (*key, json.dumps(evidence)))
+                else:
+                    db.execute("DELETE FROM mainline_ci WHERE root = ? AND target = ? AND path = ?", key)
 
     def _prior(self, db: sqlite3.Connection, path: str) -> sqlite3.Row | None:
         return db.execute(
@@ -329,6 +318,10 @@ class Store:
             requested = set(resources)
             releasing = stage == "release"
             target = _mainline(batch) if releasing else None
+            if releasing and db.execute(
+                "SELECT 1 FROM mainline_ci WHERE root = ? AND target = ? AND path != ?", (*target, path)
+            ).fetchone():
+                return False
             rows = db.execute(
                 """SELECT path, holder, release_pending, info FROM tasks
                    JOIN batches ON batches.id = tasks.batch_id
@@ -427,6 +420,9 @@ class Store:
     def report(self, batch_id: str) -> dict:
         with self._transaction(write=not self.readonly) as db:
             report = self._read(db, batch_id)
+            pending = self._pending_ci(db, report["info"])
+            if pending:
+                report["mainline_pending"] = pending
             calls = db.execute("SELECT * FROM calls WHERE batch_id = ?", (batch_id,)).fetchall()
             by_path = defaultdict(list)
             for call in calls:
@@ -444,7 +440,7 @@ class Store:
                 output.mkdir(exist_ok=True)
                 files = {
                     "result.json": json.dumps(report, ensure_ascii=False, indent=2) + "\n",
-                    "report.md": _markdown(report),
+                    "report.md": markdown(report),
                 }
                 for name, content in files.items():
                     temporary = output / f".{name}.{self.owner}"

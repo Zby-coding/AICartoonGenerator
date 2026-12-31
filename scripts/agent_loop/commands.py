@@ -49,7 +49,7 @@ def claude_text(result: Result) -> str:
     return document["result"]
 
 
-def _usage(stdout):
+def usage_from_stdout(stdout):
     token_keys = ("input_tokens", "output_tokens", "cached_input_tokens")
     totals = dict.fromkeys((*token_keys, "cost_usd"))
     document = _object(stdout)
@@ -264,7 +264,7 @@ def execute(argv, cwd: Path, *, input_text="", log: Path, timeout: float, sha=""
                 unsafe = error
     seconds = time.monotonic() - start
     body = stdout.read_text(encoding="utf-8", errors="replace")
-    usage = _usage(body)
+    usage = usage_from_stdout(body)
     record.update(seconds=seconds, usage=usage)
     if unsafe is not None:
         record["unsafe"] = str(unsafe)

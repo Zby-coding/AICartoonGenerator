@@ -176,9 +176,13 @@ def _array(name: str, source: str) -> list:
     raise ValueError(f"{name}: {source}")
 
 
+def card_header(content: str) -> str:
+    return re.split(r"(?m)^##\s", content.lstrip("\ufeff"), maxsplit=1)[0]
+
+
 def _parse_ticket(path: PurePosixPath, feature: str, content: str) -> Ticket:
     number, slug = path.stem.split("-", 1)
-    header = re.split(r"(?m)^##\s", content.lstrip("\ufeff"), maxsplit=1)[0]
+    header = card_header(content)
     title = re.search(r"(?m)^# (.+)", header)
     verdict, reviewed = _history(content)
     ticket = Ticket(
