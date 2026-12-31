@@ -223,7 +223,7 @@ class AcceptanceTests(WorkflowFixture):
         self.assertEqual(self.invoke("resume", stopped["id"])["usage"], usage)
         self.assertEqual(len(self.calls()), 1)
 
-    def test_history_timeout_before_repair_preserves_authorization_for_resume(self):
+    def historical_repair(self):
         self.ticket(FIRST)
         self.commit()
         self.remote("failure")
@@ -231,7 +231,10 @@ class AcceptanceTests(WorkflowFixture):
         self.git("worktree", "remove", original["worktree"])
         self.state = self.directory / "recovered"
         self.env["TASK_01"] = "repair"
-        batch = self.invoke("run", FIRST, "--publish")
+        return self.invoke("run", FIRST, "--publish")
+
+    def test_history_timeout_before_repair_preserves_authorization_for_resume(self):
+        batch = self.historical_repair()
         tickets = load_tickets(self.root, batch["info"]["base"], FIRST)
         check_output = subprocess.check_output
 
@@ -245,11 +248,37 @@ class AcceptanceTests(WorkflowFixture):
         waiting = result["tasks"][FIRST]
         self.assertEqual(waiting["phase"], "ci", waiting.get("reason"))
         self.assertTrue(waiting["publish"] and waiting["release_pending"])
-        self.assertEqual(waiting["merge_commit"], original["merge_commit"])
+        self.assertEqual(waiting["merge_commit"], batch["tasks"][FIRST]["merge_commit"])
         self.assertFalse(Path(waiting["worktree"]).exists())
         self.assertEqual(self.invoke("resume")["tasks"][FIRST]["phase"], "reopened")
         fixed = self.invoke("retry")
         self.assertEqual(fixed["tasks"][FIRST]["phase"], "done")
+        self.assertEqual(self.invoke("resume"), fixed)
+        self.assertEqual(self.actions.read_text().splitlines().count("01 reopen"), 1)
+
+    def test_repeated_history_timeouts_keep_an_interrupted_reopen_and_its_failure(self):
+        batch = self.historical_repair()
+        tickets = load_tickets(self.root, batch["info"]["base"], FIRST)
+        stopped = self.interrupt("repair", "retry", batch["id"])["tasks"][FIRST]
+        self.assertEqual(stopped["intent"]["operation"], "reopen")
+        self.assertEqual(self.git("rev-parse", stopped["branch"]), stopped["merge_commit"])
+        check_output = subprocess.check_output
+
+        def timeout_on_history(argv, **kwargs):
+            if argv[:2] == ["git", "log"] and query in argv:
+                raise subprocess.TimeoutExpired(argv, 30)
+            return check_output(argv, **kwargs)
+
+        for query in ("--format=%H %P", "--format=%H"):
+            with patch("subprocess.check_output", timeout_on_history):
+                held = drive(self.root, Store(self.state), batch["id"], tickets)["tasks"][FIRST]
+            self.assertEqual(held["phase"], "repair", held.get("reason"))
+            self.assertTrue(held["publish"] and held["release_pending"])
+            self.assertEqual(held["intent"], stopped["intent"])
+            self.assertEqual(held["ci"], stopped["ci"])
+        fixed = self.invoke("resume")
+        self.assertEqual(fixed["tasks"][FIRST]["phase"], "done")
+        self.assertEqual(fixed["tasks"][FIRST]["reopened"][0]["ci"], stopped["ci"])
         self.assertEqual(self.invoke("resume"), fixed)
         self.assertEqual(self.actions.read_text().splitlines().count("01 reopen"), 1)
 

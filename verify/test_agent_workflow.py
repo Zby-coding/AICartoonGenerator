@@ -158,6 +158,7 @@ elif "plan" not in args:
         git("merge", "-q", "--ff-only", "master")
         if mode == "repair":
             (directory / "ci").write_text("success")
+        hold_after("repair")
     elif action == "push":
         git("push", "origin", "master")
         if mode == "pending-ci":
