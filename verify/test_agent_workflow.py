@@ -1097,6 +1097,11 @@ class WorkflowTests(WorkflowFixture):
         self.assertEqual(self.invoke("resume", waiting["id"]), result)
         self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push", "02 merge", "02 push"])
 
+    def supplement(self, path):
+        with (self.root / path).open("a", encoding="utf-8") as card:
+            card.write("\n## Implementation Report\n- Checks run: 补录离线验证结果\n")
+        return self.commit()
+
     def test_fresh_publish_waits_for_the_last_verified_delivery_in_another_directory(self):
         version = "asset/docs/04-规格与任务/P8.9任务卡/02-test.md"
         self.ticket(FIRST)
@@ -1111,9 +1116,7 @@ class WorkflowTests(WorkflowFixture):
                 merged = delivered["tasks"][previous]["merge_commit"]
                 self.assertEqual(delivered["tasks"][previous]["phase"], "ci")
                 if index == 0:
-                    with (self.root / previous).open("a", encoding="utf-8") as card:
-                        card.write("\n## Implementation Report\n- Checks run: 补录离线验证结果\n")
-                    self.commit()
+                    self.supplement(previous)
                 unrelated = self.root / "notes"
                 unrelated.write_text(str(index))
                 current = self.commit()
@@ -1183,6 +1186,35 @@ class WorkflowTests(WorkflowFixture):
         self.state = self.directory / "recovered"
         self.env["TASK_01"] = "repair"
         return original
+
+    def test_retry_keeps_supplementary_reports_when_the_original_delivery_fails(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.remote("pending")
+        original = self.invoke("run", FIRST, "--publish")["tasks"][FIRST]
+        latest = self.supplement(FIRST)
+        self.git("push", "origin", "master")
+        (self.directory / ("ci-" + original["merge_commit"])).write_text("failure")
+        self.assertEqual(self.invoke("resume")["tasks"][FIRST]["phase"], "reopened")
+        self.env["TASK_01"] = "repair"
+        result = self.invoke("retry")
+        task = result["tasks"][FIRST]
+        self.assertEqual(task["phase"], "done", task.get("error") or task.get("reason"))
+        self.assertEqual(task["reopened"][0]["merge_commit"], original["merge_commit"])
+        self.assertEqual(task["base"], latest)
+        self.assertIn("补录离线验证结果", (self.root / FIRST).read_text("utf-8"))
+        self.assertEqual(self.invoke("resume"), result)
+        self.assertEqual(self.actions.read_text().splitlines().count("01 reopen"), 1)
+
+    def test_historical_repair_accepts_a_verified_supplement_after_authorization(self):
+        original = self.published_failure()
+        self.invoke("run", FIRST, "--publish")
+        latest = self.supplement(FIRST)
+        self.git("push", "origin", "master")
+        task = self.invoke("retry")["tasks"][FIRST]
+        self.assertEqual(task["phase"], "done", task.get("error") or task.get("reason"))
+        self.assertEqual(task["reopened"][0]["head_commit"], original["head_commit"])
+        self.assertEqual(task["base"], latest)
 
     def test_retry_rebuilds_a_missing_worktree_on_the_verified_historical_branch(self):
         original = self.published_failure()
