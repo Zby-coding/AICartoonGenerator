@@ -859,3 +859,106 @@ class WorkflowTests(unittest.TestCase):
         self.ci.write_text("success")
         self.assertEqual(self.invoke("resume")["tasks"][FIRST]["phase"], "done")
         self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push"])
+
+    def test_explicit_budget_increase_resumes_only_the_original_review(self):
+        self.ticket(FIRST)
+        self.ticket(SECOND)
+        self.commit()
+        self.settings["budget"] = {"batch_tokens": 10, "task_usd": 1}
+        stopped = self.invoke("run", FIRST)
+        batch = stopped["id"]
+        task = stopped["tasks"][FIRST]
+        self.assertEqual((task["phase"], task["checkpoint"]), ("budget", "review"))
+        other = self.invoke("run", SECOND)
+        self.settings["budget"]["batch_tokens"] = 50
+        self.assertEqual(self.invoke("run", FIRST)["id"], batch)
+        for action in ("resume", "retry"):
+            self.assertEqual(self.invoke(action, batch)["tasks"][FIRST]["phase"], "budget")
+        self.config.write_text(json.dumps({
+            "budget": {"batch_tokens": 50}, "commands": {"claude": ["unused"]},
+            "models": {"review": {"model": "unapproved"}}, "allowedModels": ["unapproved"],
+            "resources": ["gpu:1"], "publish": True,
+        }), encoding="utf-8")
+        resumed = self.invoke("resume", batch, "--config", self.config)
+        self.assertEqual(resumed["id"], batch)
+        expected = stopped["info"]["config"] | {"budget": self.settings["budget"]}
+        self.assertEqual(resumed["info"]["config"], expected)
+        self.assertFalse(resumed["tasks"][FIRST]["publish"])
+        self.assertEqual(resumed["status"], "approved")
+        self.assertEqual(resumed["reviewed_commit"], task["candidate"])
+        self.assertEqual(resumed["tasks"][FIRST]["checks"], task["checks"])
+        self.assertEqual(resumed["usage"]["roles"]["codex"], stopped["usage"]["roles"]["codex"])
+        self.assertEqual(self.invoke("resume", batch)["usage"], resumed["usage"])
+        self.assertEqual(self.invoke("status", other["id"]), other)
+        self.assertEqual([call[0] for call in self.calls()], ["codex", "claude"])
+
+    def test_raising_task_budget_resumes_cleanup_without_repeating_publication(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.remote("pending")
+        paid = self.directory / "metered.py"
+        paid.write_text(AGENT.replace('"result": "ok"', '"result": "ok", "total_cost_usd": 0.1'), encoding="utf-8")
+        self.settings["commands"]["claude"][2] = str(paid)
+        self.settings["budget"] = {"task_usd": 0.4}
+        published = self.invoke("run", FIRST, "--publish")
+        self.git("push", "origin", published["branch"])
+        self.ci.write_text("success")
+        waiting = self.invoke("resume")["tasks"][FIRST]
+        self.assertEqual((waiting["phase"], waiting["cleanup"]), ("done", "budget"))
+        self.assertFalse(waiting["release_pending"])
+        self.assertEqual(self.invoke("retry")["usage"]["calls"], 4)
+        self.config.write_text('{"budget":{"task_usd":0.5}}', encoding="utf-8")
+        result = self.invoke("resume", published["id"], "--config", self.config)
+        self.assertEqual(result["tasks"][FIRST]["cleanup"], "absent")
+        self.assertEqual(result["tasks"][FIRST]["merge_commit"], waiting["merge_commit"])
+        self.assertEqual(self.invoke("resume")["usage"]["calls"], 5)
+        self.assertEqual(self.actions.read_text().splitlines(), ["01 merge", "01 push", "01 cleanup"])
+
+    def test_budget_changes_require_valid_triggered_limits_and_explicit_batch(self):
+        self.ticket(FIRST)
+        internal = self.root / "budget.json"
+        internal.write_text('{"budget":{"batch_tokens":50}}', encoding="utf-8")
+        self.commit()
+        limits = {"batch_tokens": 1, "task_tokens": 10, "task_usd": 1}
+        self.settings["budget"] = limits
+        paused = self.invoke("run", FIRST)
+        batch = paused["id"]
+        shutil.copyfile(internal, self.config)
+        self.assertIn("error", self.invoke("resume", "--config", self.config, code=2))
+        self.assertIn("error", self.invoke("resume", batch, "--config", internal, code=2))
+        for budget in (None, {}, {"batch_tokens": 0}, {"batch_tokens": True}, {"batch_tokens": 1.5},
+                       {"batch_tokens": float("inf")}, {"batch_tokens": float("nan")},
+                       {"batch_tokens": "50"}, {"batch_tokens": 50, "task_usd": 2}, {"batch_usd": 2}):
+            with self.subTest(budget=budget):
+                self.config.write_text(json.dumps({"budget": budget}), encoding="utf-8")
+                self.assertIn("error", self.invoke("resume", batch, "--config", self.config, code=2))
+        self.assertEqual(self.invoke("status", batch)["info"], paused["info"])
+        for update in ({"batch_tokens": 5}, {"batch_tokens": 50}):
+            self.config.write_text(json.dumps({"budget": update}), encoding="utf-8")
+            waiting = self.invoke("resume", batch, "--config", self.config)
+            self.assertEqual(waiting["tasks"][FIRST]["phase"], "budget")
+            self.assertEqual(waiting["usage"], paused["usage"])
+        self.config.write_text('{"budget":{"task_tokens":20}}', encoding="utf-8")
+        resumed = self.invoke("resume", batch, "--config", self.config)
+        self.assertEqual(resumed["info"]["config"]["budget"], {"batch_tokens": 50, "task_tokens": 20, "task_usd": 1})
+        self.assertEqual(resumed["status"], "approved")
+        self.assertEqual(resumed["usage"]["calls"], 2)
+
+    def test_preflight_requires_every_declared_resource_even_without_a_local_inventory(self):
+        self.ticket(FIRST, 'Resources: ["gpu:1","model:h3"]')
+        self.ticket(SECOND)
+        self.commit()
+        for available in (None, [], ["gpu:1"], ["gpu:1", "model:h3"]):
+            with self.subTest(available=available):
+                if available is not None:
+                    self.settings["resources"] = available
+                plan = self.invoke("check", ISSUES)
+                if available == ["gpu:1", "model:h3"]:
+                    self.assertEqual(plan["ready"], [FIRST, SECOND])
+                else:
+                    self.assertEqual(plan["ready"], [SECOND])
+                    self.assertEqual(plan["tasks"][FIRST]["phase"], "environment")
+                    self.assertIn("model:h3", plan["tasks"][FIRST]["reason"])
+                    self.assertEqual("gpu:1" in plan["tasks"][FIRST]["reason"], not available)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.calls() or self.calls("02"))
