@@ -35,20 +35,25 @@ def observe_ci(root, info, merged, path):
     return {"phase": phase, "ci": ci, "release_pending": phase != "done", "reason": reason[phase]}
 
 
-def _history_wait(error, merged, repair_intent):
-    waiting = {"release_pending": True, "reason": f"最新交付待核实：{error}"}
+def _history_wait(error, merged, current):
+    waiting = {"phase": "ci", "merge_commit": merged, "ci": None, "release_pending": True,
+               "reason": f"最新交付待核实：{error}"}
     if isinstance(error, ValueError):
         waiting.update(historical=True, publish=False, cleanup=None)
-    elif repair_intent:
-        return {**waiting, "phase": "repair"}
-    return {**waiting, "phase": "ci", "merge_commit": merged, "ci": None}
+    elif current:
+        if current["phase"] == "repair" and current.get("intent"):
+            waiting["phase"] = "repair"
+        previous = current.get("ci") or {}
+        if previous.get("state") == "reopen" and previous.get("merge_commit") == merged:
+            waiting["ci"] = previous
+    return waiting
 
 
-def refresh_delivery(root, info, path, merged, *, poll=True, repair_intent=None):
+def refresh_delivery(root, info, path, merged, *, poll=True, current=None):
     try:
         newer = delivery.newer_delivery(root, info["base"], path, merged)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
-        return _history_wait(error, merged, repair_intent)
+        return _history_wait(error, merged, current)
     if newer:
         return {**newer, "historical": True, "historical_tree": False, "publish": False, "publish_grant": None,
                 "cleanup": None, "cleanup_attempts": 0, "intent": None,
@@ -146,7 +151,7 @@ def reopen(task):
     try:
         evidence = delivery.current_delivery(task.root, main, task.ticket.path)
     except (OSError, subprocess.SubprocessError) as error:
-        task.save(polled=time.time(), **_history_wait(error, merged, data.get("intent")))
+        task.save(polled=time.time(), **_history_wait(error, merged, data))
         return
     if not delivery.same_delivery(evidence, data):
         raise ValueError("原卡交接与主线证据不符")

@@ -447,10 +447,9 @@ def drive(root, store, batch_id, tickets, *, retry_paths=None, external=(), init
         for path, data in saved["tasks"].items():
             if data["owner"] or data["phase"] not in ("done", "ci", "reopened", "repair"):
                 continue
-            repair_intent = data.get("intent") if data["phase"] == "repair" else None
-            repair = data["phase"] == "repair" and not repair_intent
+            repair = data["phase"] == "repair" and not data.get("intent")
             observed = publication.refresh_delivery(root, {**info, "base": latest}, path, data["merge_commit"],
-                                                    poll=data["phase"] == "done" or repair, repair_intent=repair_intent)
+                                                    poll=data["phase"] == "done" or repair, current=data)
             if repair and not observed.get("historical"):
                 if observed["phase"] == "reopened":
                     repairable.add(path)
