@@ -138,7 +138,12 @@ def reopen(task):
     main = delivery.git(task.root, "rev-parse", f"refs/heads/{target}")
     require_current(task.root, target, main)
     delivery.git(task.root, "merge-base", "--is-ancestor", merged, main)
-    evidence = delivery.current_delivery(task.root, main, task.ticket.path)
+    try:
+        evidence = delivery.current_delivery(task.root, main, task.ticket.path)
+    except (OSError, subprocess.SubprocessError) as error:
+        task.save(phase="repair" if data.get("intent") else "ci", polled=time.time(),
+                  release_pending=True, reason=f"最新交付待核实：{error}")
+        return
     if not delivery.same_delivery(evidence, data):
         raise ValueError("原卡交接与主线证据不符")
     if data.get("historical"):

@@ -104,7 +104,10 @@ def ticket_append(root: Path, path: str, parent: str, tree: str, *, report=False
     after = _output(root, "git", "cat-file", "blob", new_blob)
     if not after.startswith(before):
         raise ValueError("Must append to the original ticket")
-    return after[len(before):]
+    added = after[len(before):]
+    if before and not before.endswith(b"\n") and not added.startswith((b"\n", b"\r\n")):
+        raise ValueError("Ticket record must start on a new line")
+    return added
 
 
 def record_review(
