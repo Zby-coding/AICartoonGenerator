@@ -9,7 +9,7 @@ import time
 from uuid import uuid4
 
 from .batch_lock import video_worker
-from .comfy import Cancelled, Comfy, GenerationError, Pending, resolve_models
+from .comfy import Cancelled, Comfy, GenerationError, Pending, SubmissionRejected, resolve_models
 from .graphs import FRAMES, STAGES, make_graph, prompts
 from .media import check_encoder, encode, verify_image
 from .metrics import Vram, execution_seconds, summarize
@@ -102,7 +102,7 @@ def _comfy_video(api, folder):
                 yield evidence
         except Pending as exc:
             raise Pending(f"{exc}，视频任务待核验，详见 {pending}") from exc
-        except (Cancelled, GenerationError):
+        except (Cancelled, GenerationError, SubmissionRejected):
             pending.unlink()
             raise
         else:
