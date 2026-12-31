@@ -12,10 +12,10 @@ from uuid import uuid4
 
 sys.dont_write_bytecode = True
 
-from agent_loop.delivery import git, historical
-from agent_loop.publication import observe_ci, require_current
+from agent_loop.delivery import approval_paths, git, historical
+from agent_loop.publication import observe_ci, refresh_delivery, require_current
 from agent_loop.state import Store, validate_budget
-from agent_loop.tickets import card_header, load_tickets, ordered
+from agent_loop.tickets import card_header, current_ticket, load_tickets, ordered
 from agent_loop.workflow import drive, model_options, retry_checkpoints
 
 
@@ -90,6 +90,11 @@ def settings(root, base, local):
     retries = config.setdefault("technicalRetries", 3)
     if type(retries) is not int or not 0 <= retries <= 3:
         raise ValueError("technicalRetries 应在 0 到 3 之间")
+    validate_commands(config)
+    return config
+
+
+def validate_commands(config):
     for name, argv in config.get("commands", {}).items():
         if name not in ("codex", "claude", "gh") or not isinstance(argv, list) or not argv or not all(
             isinstance(arg, str) and "\0" not in arg for arg in argv
@@ -99,7 +104,11 @@ def settings(root, base, local):
                      "--approve-for-me", "danger-full-access", "bypassPermissions"}
         if any(arg.startswith("--dangerous") or arg.split("=")[0] in forbidden for arg in argv):
             raise ValueError(f"命令前缀不能更改审批或沙箱策略 {name}")
-    return config
+        for index, arg in enumerate(argv[1:], 1):
+            option = "-c" + arg if argv[index - 1] in ("-c", "--config") else arg
+            if (arg.startswith("-m") or arg.partition("=")[0] in ("--model", "--fallback-model")
+                    or re.match(r"(?:-c=?|--config=)\s*model\s*=", option)):
+                raise ValueError(f"命令前缀不能指定模型 {name}")
 
 
 def allows_publish(ticket):
@@ -139,10 +148,24 @@ def history(root, info, ticket):
     evidence = historical(root, info["base"], ticket)
     if evidence["state"] != "ci":
         return {"phase": "manual", "reason": f"请 Claude 核实历史审查 {evidence['reason']}"}
-    return {**evidence, "historical": True, **observe_ci(root, info, evidence["merge_commit"])}
+    return {**evidence, "historical": True, **observe_ci(root, info, evidence["merge_commit"], ticket.path)}
 
 
-def preflight(root, info, reader):
+def recent_delivery(root, info, known, observations):
+    for path in approval_paths(root, info["base"]):
+        if path in known:
+            return
+        if not git(root, "ls-tree", info["base"], "--", f":(literal){path}"):
+            continue
+        ticket = current_ticket(root, info["base"], path)
+        if ticket:
+            evidence = history(root, info, ticket)
+            if evidence.get("historical"):
+                observations[path] = evidence
+                return
+
+
+def preflight(root, info, reader, *, publishing=False):
     selector = info["selector"]
     tickets = load_tickets(root, info["base"], selector)
     single = selector.endswith(".md") and not selector.endswith(("/spec.md", "-SPEC.md"))
@@ -150,6 +173,7 @@ def preflight(root, info, reader):
     candidates = {}
     completed = set()
     observations = {}
+    verified = set()
     branches = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads/codex").splitlines()
     mainline_error = ""
     if info["publish"]:
@@ -159,6 +183,8 @@ def preflight(root, info, reader):
             mainline_error = str(error)
     for number, ticket in tickets.items():
         evidence = history(root, info, ticket)
+        if evidence.get("historical"):
+            verified.add(ticket.path)
         if evidence.get("phase") == "done":
             completed.add(number)
         if single and ticket.path != selector:
@@ -202,14 +228,16 @@ def preflight(root, info, reader):
     if not tasks:
         raise ValueError(f"未找到已提交的任务卡 {selector}")
     ready = [tickets[number].path for number in ordered(tickets, completed, candidates)]
-    for path, prior in reader.pending_ci(info).items():
+    if info["publish"] or publishing:
+        recent_delivery(root, info, verified, observations)
+    for path, prior in reader.ci_to_recheck(info, tasks).items():
         if path in observations:
             continue
         if tasks.get(path, {}).get("historical"):
             observations[path] = {}
         else:
             merged = prior["merge_commit"]
-            observations[path] = {"merge_commit": merged, **observe_ci(root, info, merged)}
+            observations[path] = {"merge_commit": merged, **refresh_delivery(root, info, path, merged)}
     plan = {"info": info, "tasks": tasks, "ready": ready, "completed": sorted(completed)}
     pending = {path: value for path, value in observations.items() if value.get("release_pending")}
     if pending:
@@ -227,6 +255,7 @@ def existing_batch(root, reader, plan, tickets):
         return None
     if not plan["info"]["publish"] or prior["control"] != "run":
         return prior
+    validate_commands(info["config"])
     pinned = load_tickets(root, info["base"], info["selector"])
     store = Store(reader.directory)
     for number, ticket in pinned.items():
@@ -270,9 +299,10 @@ def resume(root, store, saved, retry):
         elif task["phase"] in ("environment", "existing"):
             refresh.add(path)
     external = set()
-    if len(selected) < len(tickets) or refresh or store.pending_ci(info):
+    publishing = any(task.get("publish") for task in selected.values())
+    if len(selected) < len(tickets) or refresh or store.ci_to_recheck(info, selected):
         latest = git(root, "rev-parse", f"refs/heads/{info['target']}")
-        plan, current, observations = preflight(root, {**info, "base": latest}, store)
+        plan, current, observations = preflight(root, {**info, "base": latest}, store, publishing=publishing)
         store.observe_ci(info, observations)
         for number, ticket in current.items():
             path = ticket.path
@@ -286,10 +316,17 @@ def resume(root, store, saved, retry):
                 continue
             updated = plan["tasks"][path]
             if updated["phase"] == "done":
+                if ticket.content != tickets[number].content:
+                    updated["publish"] = False
                 task_locations(store.directory, batch, path, updated)
                 store.save(batch, path, **updated)
             elif selected[path]["phase"] == "environment" and ticket.content == tickets[number].content:
                 store.save(batch, path, **updated)
+    elif publishing:
+        latest = git(root, "rev-parse", f"refs/heads/{info['target']}")
+        observations = {}
+        recent_delivery(root, {**info, "base": latest}, selected, observations)
+        store.observe_ci(info, observations)
     if not retry:
         store.control(batch, "run")
     return drive(root, store, batch, tickets, external=external, retry_paths=retry_paths)
@@ -333,6 +370,7 @@ def main():
         if args.action in ("pause", "stop"):
             store.control(batch, args.action)
         if args.action in ("resume", "retry"):
+            validate_commands(info["config"])
             return resume(branches.get(info["target"], root), store, saved, args.action == "retry")
         return store.report(batch)
     target = args.base_ref

@@ -139,6 +139,12 @@ def _mainline(batch: sqlite3.Row) -> tuple:
     return info.get("root"), info.get("target", "master")
 
 
+def _confirmed_failure(task: dict) -> bool:
+    ci = task.get("ci") or {}
+    return (task.get("phase") == "reopened" and ci.get("state") == "reopen"
+            and ci.get("merge_commit") == task.get("merge_commit") and bool(task.get("merge_commit")))
+
+
 def _owner_exited(holder: dict) -> bool:
     if not holder.get("owner") or holder.get("node") != socket.gethostname():
         return False
@@ -214,11 +220,20 @@ class Store:
             row = db.execute("SELECT id FROM batches ORDER BY rowid DESC LIMIT 1").fetchone()
             return row["id"] if row else ""
 
-    def pending_ci(self, info):
+    def ci_to_recheck(self, info, selected):
         if not self.database.exists():
             return {}
         with self._transaction() as db:
-            return self._pending_ci(db, info)
+            pending = self._pending_ci(db, info)
+            rows = db.execute("""SELECT path, data, info FROM tasks JOIN batches ON batches.id = tasks.batch_id
+                                 WHERE release_pending = 1""")
+            for row in rows:
+                if row["path"] in selected or _mainline(row) != (info["root"], info["target"]):
+                    continue
+                task = json.loads(row["data"])
+                if _confirmed_failure(task):
+                    pending[row["path"]] = {"merge_commit": task["merge_commit"]}
+            return pending
 
     def _pending_ci(self, db, info):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'mainline_ci'").fetchone():
@@ -318,12 +333,18 @@ class Store:
             requested = set(resources)
             releasing = stage == "release"
             target = _mainline(batch) if releasing else None
-            if releasing and db.execute(
-                "SELECT 1 FROM mainline_ci WHERE root = ? AND target = ? AND path != ?", (*target, path)
-            ).fetchone():
-                return False
+            if releasing:
+                current = self._owned(db, batch_id, path)
+                task = json.loads(current["data"])
+                repairing = current["release_pending"] and task.get("publish") and (
+                    _confirmed_failure(task) or task["phase"] == "repair" or task.get("reopened")
+                )
+                pending = self._pending_ci(db, json.loads(batch["info"]))
+                for other, evidence in pending.items():
+                    if other != path and not (repairing and _confirmed_failure(evidence)):
+                        return False
             rows = db.execute(
-                """SELECT path, holder, release_pending, info FROM tasks
+                """SELECT path, holder, release_pending, data, info FROM tasks
                    JOIN batches ON batches.id = tasks.batch_id
                    WHERE holder IS NOT NULL OR (? AND release_pending)""",
                 (releasing,),
@@ -331,7 +352,8 @@ class Store:
             for row in rows:
                 same_target = releasing and _mainline(row) == target
                 if same_target and row["release_pending"] and row["path"] != path:
-                    return False
+                    if not repairing or not _confirmed_failure(json.loads(row["data"])):
+                        return False
                 if not row["holder"]:
                     continue
                 active = json.loads(row["holder"])

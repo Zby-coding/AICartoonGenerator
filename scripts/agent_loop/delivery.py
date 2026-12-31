@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from .tickets import Ticket
+from .tickets import Ticket, current_ticket
 
 
 def _output(root: Path, *argv: str) -> bytes:
@@ -182,6 +182,27 @@ def _approval(root: Path, path: str, reviewed: str, head: str, *, legacy: bool =
     return tree
 
 
+def approval_paths(root: Path, base: str):
+    paths = git(root, "log", "--first-parent", "--diff-merges=first-parent", "--format=", "--name-only", "-z",
+                "-G", "^Verdict:[[:space:]]*APPROVED", base, "--", ":(glob).scratch/*/issues/[0-9][0-9]-*.md",
+                ":(glob)asset/docs/04-规格与任务/P*.*任务卡/[0-9][0-9]-*.md")
+    return dict.fromkeys(paths.split("\0")[:-1])
+
+
+def latest_change(root: Path, base: str, path: str) -> str:
+    return git(root, "log", "--first-parent", "-1", "--format=%H", base, "--", f":(literal){path}")
+
+
+def newer_delivery(root: Path, base: str, path: str, merged: str) -> dict:
+    if latest_change(root, base, path) == merged:
+        return {}
+    ticket = current_ticket(root, base, path)
+    evidence = historical(root, base, ticket) if ticket else {}
+    if evidence.get("state") != "ci" or not _contains(root, evidence["merge_commit"], merged):
+        raise ValueError(f"原卡最新交接待核实 {path}：{evidence.get('reason', '缺少可验证的主线交付')}")
+    return evidence
+
+
 def historical(root: Path, base: str, ticket: Ticket) -> dict:
     try:
         _require_sha(base)
@@ -356,7 +377,8 @@ def _latest(previous: dict | None, run: dict) -> dict:
     return run if version > prior else previous
 
 
-def ci_status(root: Path, main: str, merge_commit: str, required=("check",), *, runner=workflow_runs) -> dict:
+def ci_status(root: Path, main: str, merge_commit: str, required=("check",), *, runner=workflow_runs,
+              ticket_path: str = "") -> dict:
     _require_sha(merge_commit)
     if isinstance(required, str):
         required = (required,)
@@ -366,6 +388,8 @@ def ci_status(root: Path, main: str, merge_commit: str, required=("check",), *, 
     remote = _remote(root, main)
     if not remote or merge_commit not in git(root, "rev-list", "--first-parent", remote).splitlines():
         raise ValueError("Delivery is missing from the remote mainline")
+    if ticket_path and latest_change(root, remote, ticket_path) != merge_commit:
+        raise ValueError(f"远端原卡已有其他变更 {ticket_path}")
     checks = {}
     for run in runner(root, main, merge_commit):
         if run["event"] != "push" or run["head_branch"] != main or run["head_sha"] != merge_commit:
@@ -373,12 +397,10 @@ def ci_status(root: Path, main: str, merge_commit: str, required=("check",), *, 
         for name in required.intersection((run["name"], run["path"])):
             checks[name] = _latest(checks.get(name), run)
     completed = [run["conclusion"] for run in checks.values() if run["status"] == "completed"]
-    if "failure" in completed:
-        state = "reopen"
-    elif completed.count("success") == len(required):
-        state = "done"
-    else:
+    if len(completed) != len(required) or any(result not in ("success", "failure") for result in completed):
         state = "pending"
+    else:
+        state = "reopen" if "failure" in completed else "done"
     return {"state": state, "merge_commit": merge_commit, "checks": checks}
 
 
@@ -392,7 +414,7 @@ def cleanup_state(
     published = release_state(root, release, authorized=True, merge_commit=merge_commit)
     if published["state"] != "ci":
         raise ValueError("Expected the published merge before cleanup")
-    result = ci_status(root, release.main, merge_commit, required, runner=runner)
+    result = ci_status(root, release.main, merge_commit, required, runner=runner, ticket_path=release.ticket_path)
     if result["state"] != "done":
         return result
     remote = _remote(root, release.main)

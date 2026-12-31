@@ -25,14 +25,28 @@ def ci_phase(ci):
     return {"done": "done", "pending": "ci", "reopen": "reopened"}[ci["state"]]
 
 
-def observe_ci(root, info, merged):
+def observe_ci(root, info, merged, path):
     try:
-        ci = delivery.ci_status(root, info["target"], merged, **ci_options(info["config"]))
+        ci = delivery.ci_status(root, info["target"], merged, ticket_path=path, **ci_options(info["config"]))
         phase = ci_phase(ci)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
         return {"phase": "ci", "ci": None, "release_pending": True, "reason": f"主线 CI 待核实 {error}"}
     reason = {"done": "历史交付", "ci": "等待必要 CI 通过", "reopened": f"主线 {merged} CI 失败，待核实修复授权"}
     return {"phase": phase, "ci": ci, "release_pending": phase != "done", "reason": reason[phase]}
+
+
+def refresh_delivery(root, info, path, merged, *, poll=True):
+    try:
+        newer = delivery.newer_delivery(root, info["base"], path, merged)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        return {"phase": "ci", "merge_commit": merged, "ci": None, "release_pending": True,
+                "historical": True, "publish": False, "cleanup": None, "reason": f"最新交付待核实：{error}"}
+    if newer:
+        return {**newer, "historical": True, "publish": False, "cleanup": None, "intent": None,
+                **observe_ci(root, info, newer["merge_commit"], path)}
+    if poll:
+        return observe_ci(root, info, merged, path)
+    return {}
 
 
 def release(task):
@@ -74,30 +88,31 @@ def publish(task):
         raise ValueError(f"待核实发布阶段 {step['state']}")
 
 
+def cleanup_after_ci(data):
+    if not data.get("cleanup") and data["publish"] and not data.get("historical"):
+        return "pending"
+    return data.get("cleanup")
+
+
 def verify_ci(task):
     data = task.data
     merged = data["merge_commit"]
     if data.get("historical") or data.get("cleanup"):
-        observed = observe_ci(task.root, task.info, merged)
+        observed = observe_ci(task.root, task.info, merged, task.ticket.path)
         ci = observed["ci"]
         if ci is None:
             task.save(**observed, polled=time.time())
             return
     else:
-        ci = delivery.ci_status(task.root, task.info["target"], merged, **ci_options(task.config))
+        ci = delivery.ci_status(task.root, task.info["target"], merged,
+                                ticket_path=task.ticket.path, **ci_options(task.config))
     phase = ci_phase(ci)
     if phase == "done":
-        cleanup = data.get("cleanup")
-        if not cleanup and data["publish"] and not data.get("historical"):
-            cleanup = "pending"
-        task.finish("done", ci=ci, release_pending=False, cleanup=cleanup)
+        task.finish("done", ci=ci, release_pending=False, cleanup=cleanup_after_ci(data))
     elif phase == "reopened":
-        if data["phase"] == "reopened" and task.retry and data["publish"]:
-            task.finish("repair", ci=ci, release_pending=True)
-        else:
-            action = "retry 在原卡修复" if data["publish"] else "缺少原卡修复授权，请 Claude 核实"
-            task.finish("reopened", ci=ci, release_pending=True, polled=time.time(),
-                        reason=f"主线 {merged} CI 失败，resume 复查，{action}")
+        action = "retry 在原卡修复" if data["publish"] else "缺少原卡修复授权，请 Claude 核实"
+        task.finish("reopened", ci=ci, release_pending=True, polled=time.time(),
+                    reason=f"主线 {merged} CI 失败，resume 复查，{action}")
     else:
         task.finish("ci", ci=ci, release_pending=True, polled=time.time(), reason="等待必要 CI 通过")
 
@@ -139,7 +154,7 @@ def reopen(task):
     task.verify(main)
     previous = {key: data[key] for key in ("base", "reviewed_commit", "head_commit", "merge_commit", "ci")}
     task.finish("implementation", base=main, start=main, review_start=data["rounds"], historical=False, cleanup=None,
-                reopened=[*data.get("reopened", []), previous], merge_commit="", ci=None,
+                reopened=[*data.get("reopened", []), previous], merge_commit="", ci=None, cleanup_attempts=0,
                 feedback="修复原卡主线 CI 失败 " + json.dumps(data["ci"], ensure_ascii=False), check_failures={})
 
 
@@ -152,6 +167,9 @@ def cleanup(task):
 
     step = actual()
     if step["state"] == "cleanup":
+        if not task.data.get("intent") and task.data.get("cleanup_attempts", 0) > task.config["technicalRetries"]:
+            task.finish("done", "清理重试已耗尽，交 Claude 核实", cleanup="manual")
+            return
         result = task.release_call("cleanup", step["prompt"], merged)
         step = actual()
         if step["state"] == "cleanup":
