@@ -21,7 +21,7 @@ Each handoff gives:
 
 Every round, Codex commits a fresh `## Implementation Report` under the ticket's `## Comments` with:
 
-- `- Branch: codex/<module>/<NN>-<action>` and `- Commit: <40-hex implementation SHA>` on separate lines, each exactly once. Commit the report separately after the implementation.
+- `- Branch: codex/<module>/<NN>-<action>` and `- Commit: <40-hex implementation SHA>` on separate lines, each exactly once. The report commit must have that round's implementation as its sole parent and only append to the original card. The same rules apply when supplying a missing report. Historical review records retain their existing format.
 - changed files
 - commands run and exact results
 - deviations, risks, and open questions
@@ -79,12 +79,12 @@ agent run "asset/docs/04-规格与任务/P9.5任务卡"
 | `agent pause BATCH` | Stop new claims while current stages reach a checkpoint. |
 | `agent stop BATCH` | End scheduling and retain in-flight ownership and evidence for inspection. |
 | `agent resume BATCH` | Reconcile paused or interrupted work, recheck prerequisites and poll outstanding CI. |
-| `agent retry BATCH` | Reconcile a recoverable failed stage, repair confirmed CI failure or retry failed cleanup. Cumulative retry limits still apply. |
+| `agent retry BATCH` | Retry only recoverable failures, including confirmed CI failures and failed cleanup, and start dependents newly unblocked by those repairs. No failures means no scheduling. Use `resume` to restart a paused or stopped batch or advance unrelated work. |
 | `agent report BATCH` | Regenerate `result.json` and `report.md` from the saved records. |
 
 ### Cards and authority
 
-Keep the [five triage labels](triage-labels.md) in `Status` (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). Only `ready-for-agent` admits new automated work. Use one field per line before the first second-level heading. Give new cards, including release cards, explicit `Module` and `Action` values in lowercase business terms. For example, this sample `09-verify-workflow.md` produces `codex/agent/09-verify-workflow`. Directory-derived names such as `p24` support older cards.
+Keep the [five triage labels](triage-labels.md) in `Status` (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). Only `ready-for-agent` admits new automated work. Use one field per line before the first second-level heading. Give new cards, including release cards, explicit `Module` and `Action` values in lowercase business terms. These override the directory and filename defaults. Existing cards whose filename already names the action may keep that slug without adding `Action`. Directory-derived version names such as `p24` are for compatibility only. For example, this sample `09-verify-workflow.md` produces `codex/agent/09-verify-workflow`.
 
 ```markdown
 Status: ready-for-agent
@@ -107,7 +107,7 @@ Use `None` or `无` for an independent card. Numbers are local to the directory.
 
 Confirm the repository, target branch, selected cards, executable checks, permitted models, costs and actions with the user. Review the pinned `Checks` arrays as executable commands. Each runs directly in the task worktree. An implementation report alone cannot satisfy a check. The controller runs Codex with `--approve-for-me`, requests Claude review in plan mode and preserves the worktree if approvals are unavailable.
 
-The default run stops at an approved handoff. Only for an authorized batch, preview with `agent check .scratch/project/issues --publish` and start or extend the same selection with `agent run .scratch/project/issues --publish`. This authorizes Claude to integrate, merge, push, verify CI and clean the exact remote task ref. Keep the target checkout clean and synchronized with `origin`. A card can narrow this grant with `Publish: false` or `Authorization: review-only`. A JSON `publish` field grants nothing.
+The default run stops at an approved handoff. Only for an authorized batch, preview with `agent check .scratch/project/issues --publish` and start or extend the same selection with `agent run .scratch/project/issues --publish`. This authorizes Claude to integrate, merge, push, verify CI and clean the exact remote task ref. Keep the target checkout clean and synchronized with `origin`. A card can narrow this grant with `Publish: false` or `Authorization: review-only`, including on the first line after a UTF-8 BOM. A JSON `publish` field grants nothing. For cards eligible for publication, preflight also checks the configured `gh` executable and release model authorization.
 
 ### Trusted configuration and resources
 
@@ -126,9 +126,11 @@ All eight commands accept `--state-dir DIR`. The default is the primary checkout
 }
 ```
 
-- Model and effort precedence is card `Model` / `Effort`, then role (`models.implementation`, `models.review`, `models.release`), `models.default`, then CLI defaults. Role objects use `model` and `effort`. List authorized model IDs in `allowedModels` to permit overrides. Command prefixes must preserve the approval and sandbox policy.
+- Model and effort precedence is card `Model` / `Effort`, then role (`models.implementation`, `models.review`, `models.release`), `models.default`, then CLI defaults. Role objects use `model` and `effort`. Every explicit model ID, including a project default, must be in local `allowedModels`. Without that list only the CLI's inherited model is available. Command prefixes must preserve the approval and sandbox policy.
 - Timeouts and retry delays use seconds. Technical failures have up to three retries with exponential backoff. Valid decisions alone count toward review rounds. Progress allows extensions at 3, 5, 7 and 9 up to 10. `--max-rounds` overrides `review.maxRounds` within 1–10. Repeated unresolved findings go to Claude.
-- `Files` serializes overlapping implementation paths. For checks sharing a GPU, fixed port and build directory, put `Resources: ["gpu:0","port:8189","output:shared-build"]` in each applicable header. Declare only the resources used and register each exact name in local `resources`, including ports and directories. An omitted inventory is empty. Cards without resource requirements can proceed. Matching names reserve exclusive use during checks. Checks own browser isolation and dynamic ports, as in [p22_smoke.py](../../frontend/tests/p22_smoke.py) and [local_worker(port=0)](../../frontend/tests/p22_batch.py).
+- `Files` serializes overlapping implementation paths. Use repository-relative paths. Separators, case and relative components are normalized, so `src/app.py` and `./src/app.py` share one lock.
+- For checks sharing a GPU, fixed port and build directory, put `Resources: ["gpu:0","port:8189","output:shared-build"]` in each applicable header. Declare only the resources used and register each exact name in local `resources`, including ports and directories. An omitted inventory is empty. Cards without resource requirements can proceed.
+- Implementation and independent checks both reserve declared non-GPU resources, including fixed ports and shared output directories. Only independent checks reserve `gpu:*`. Codex must leave checks that require extra resources to the controller. The controller cannot discover undeclared resources. Checks own browser isolation and dynamic ports, as in [p22_smoke.py](../../frontend/tests/p22_smoke.py) and [local_worker(port=0)](../../frontend/tests/p22_batch.py).
 
 ### Completion, recovery and evidence
 
@@ -136,11 +138,13 @@ Inspect `tasks[path].phase`, `reason`, `error`, `checkpoint` and `intent`. The s
 
 - `waiting`, `blocked`, `environment`, `manual` or `existing` identify a dependency, invalid card, missing prerequisite, evidence requiring Claude or another owning batch. Follow `batch_id` for existing claims. Restore missing tools and resume. Old `done` cards and Chinese reviews without a round number require a verifiable parent, approval-only tree and matching remote CI. Incomplete historical evidence stays with Claude.
 - After interruption, check the recorded node, PID and process group or Windows Job, branch, worktree and logs. Keep ownership while processes are live or unverifiable. Resume reuses committed work, requests a missing report, verifies the exact appended review and reconciles local and remote refs before repeating any publishing action. Preserve unexpected edits or moved refs for Claude.
-- At `approved`, changes to the mainline require integration, independent checks and another review of the new SHA. Publishing serializes per target through `ci`. For pending CI, run `resume` again when results change. `requiredCI` lists workflow names or paths for the exact push to the target branch. On failure (`reopened`), `resume` rechecks and authorized `retry` starts repair on the same card. Other independent implementations can proceed. For `done` with `cleanup: failed`, inspect the remote ref before retrying cleanup.
-- For `failed`, inspect `failures`, attempts and `next_retry`. Escalate exhausted retries, stalled repairs and ownership conflicts to Claude.
+- At `approved`, changes to the mainline require integration, independent checks and another review of the new SHA. Publishing serializes per target through `ci`. `requiredCI` lists workflow names or paths for the exact push. `resume` rechecks remote history and CI even for `done` before unlocking dependents. It does not repeat successful implementation or cleanup.
+- A pending, failed or unverifiable historical CI result blocks other publications to that target, even when a single-card selector excludes the delivery. See `mainline_pending` in JSON and the card, SHA and reason in `report.md`. Independent implementation may continue. Restore access and run `agent resume BATCH` to recheck.
+- For confirmed CI failure (`reopened`), `resume` rechecks; authorized `retry` starts repair on the original card. If state was lost, use `agent run CARD --publish` with explicit authorization, then `agent retry BATCH`. A read-only historical check never creates a repair worktree. Repair requires a permitting card, unchanged handoff, synchronized clean mainline and verifiable refs. A missing task branch can be recreated from the verified handoff. Never take over an occupied path or branch. Retries reuse only the batch's recorded tree after checking repository, branch, HEAD and cleanliness. Leave uncertain ownership or moved refs for Claude.
+- For `failed`, inspect `failures`, attempts and `next_retry`. For `done` with `cleanup: failed`, inspect the remote ref before retrying cleanup. Retry counts persist. Exhausted cleanup stays `done` with `cleanup: manual`. Escalate exhausted retries, stalled repairs and ownership conflicts to Claude.
 - A `budget` pause persists across ordinary resumes. Limits use `task_tokens`, `batch_tokens`, `task_usd` or `batch_usd`. With user approval, run `agent resume BATCH --config FILE` with an explicit batch ID and a repository-external JSON file such as `{"budget":{"batch_usd":30}}`. This only raises limits already reached. It retains all usage and does not reload commands, publication authority or other settings. Work stays paused until every triggered limit exceeds usage.
 
-The state directory holds `state.sqlite3`, `worktrees/` and `BATCH/{result.json,report.md}`. Follow `tasks[path].logs` to each invocation's JSON metadata, prompt if present, stdout and separate stderr. Compare `checks` (SHA, argv, code, seconds and log), `history`, `reviewed_commit`, `head_commit`, `merge_commit` and `ci.checks` (run ID, attempt and result). Usage groups calls by role and deduplicates recovered calls. Missing token or cost measurements appear as unknown.
+The state directory holds `state.sqlite3`, `worktrees/` and `BATCH/{result.json,report.md}`. Follow `tasks[path].logs` to each invocation's JSON metadata, prompt if present, stdout and separate stderr. Compare `checks` (SHA, argv, code, seconds and log), `history`, `reviewed_commit`, `head_commit`, `merge_commit` and `ci.checks` (run ID, attempt and result). If the controller stopped before saving usage, recovery reads the verified invocation's stdout after it exits. Usage is grouped by role and counted once per call ID. Missing token or cost measurements appear as unknown.
 
 ### Machine-level video recovery
 

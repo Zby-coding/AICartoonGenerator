@@ -89,8 +89,8 @@ def _check_comments(content: bytes) -> None:
         raise ValueError("Expected one ## Comments section")
 
 
-def _review_delta(root: Path, path: str, reviewed: str, tree: str) -> bytes:
-    diff = git(root, "diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", reviewed, tree)
+def ticket_append(root: Path, path: str, parent: str, tree: str, *, report=False) -> bytes:
+    diff = git(root, "diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", parent, tree)
     metadata, _, names = diff.partition("\0")
     if names != path + "\0":
         raise ValueError("Only the original ticket may change")
@@ -98,10 +98,11 @@ def _review_delta(root: Path, path: str, reviewed: str, tree: str) -> bytes:
     if change != "M" or old_mode != ":" + new_mode or new_mode not in ("100644", "100755"):
         raise ValueError("Unexpected ticket mode or change type")
     before = _output(root, "git", "cat-file", "blob", old_blob)
-    _check_comments(before)
+    if not report:
+        _check_comments(before)
     after = _output(root, "git", "cat-file", "blob", new_blob)
     if not after.startswith(before):
-        raise ValueError("Review must append to the original ticket")
+        raise ValueError("Must append to the original ticket")
     return after[len(before):]
 
 
@@ -116,7 +117,7 @@ def record_review(
         head = verify_worktree(worktree, branch, reviewed_commit)
         if git(worktree, "show", "-s", "--format=%P", head) != reviewed_commit:
             raise ValueError("Unexpected handoff parents")
-        if _review_delta(worktree, ticket_path, reviewed_commit, head) != record:
+        if ticket_append(worktree, ticket_path, reviewed_commit, head) != record:
             raise ValueError("Unexpected review record")
         return head
     path = worktree.resolve() / ticket_path
@@ -151,7 +152,7 @@ def record_review(
             ticket.write(append)
     git(worktree, "add", "--", f":(literal){ticket_path}")
     tree = git(worktree, "write-tree")
-    if _review_delta(worktree, ticket_path, reviewed_commit, tree) != record:
+    if ticket_append(worktree, ticket_path, reviewed_commit, tree) != record:
         raise ValueError("Unexpected staged review record")
     git(worktree, "commit", "-m", f"docs: record Claude review round {round_number}")
     head = verify_worktree(worktree, branch, reviewed_commit)
@@ -166,7 +167,7 @@ def _approval(root: Path, path: str, reviewed: str, head: str, *, legacy: bool =
     parents, tree = git(root, "show", "-s", "--format=%P %T", head).rsplit(" ", 1)
     if parents != reviewed:
         raise ValueError("Expected exactly the reviewed parent")
-    record = _review_delta(root, path, reviewed, head).decode("utf-8")
+    record = ticket_append(root, path, reviewed, head).decode("utf-8")
     pattern = rf"\n\n## Review — Claude Code \(round [1-9][0-9]*\)\n\nReviewed commit: {reviewed}\n"
     if legacy:
         record = record.replace("\r\n", "\n")
@@ -233,6 +234,27 @@ def _remote(root: Path, branch: str) -> str:
         raise ValueError(f"Unexpected remote ref: {name}")
     _require_sha(commit)
     return commit
+
+
+def prepare_repair(root: Path, worktree: Path, branch: str, handoff: str, *, owned: bool) -> None:
+    _task_branch(branch)
+    _require_sha(handoff)
+    if worktree.is_symlink() or (worktree.exists() and not owned):
+        raise ValueError(f"原卡工作树已被占用 {worktree}")
+    if _remote(root, branch) not in ("", handoff):
+        raise ValueError(f"远端任务分支已变化 {branch}")
+    if owned:
+        identity = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+        if git(root, *identity) != git(worktree, *identity):
+            raise ValueError(f"原卡工作树属于其他仓库 {worktree}")
+        return
+    local = git(root, "for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}")
+    if not local:
+        prepare(root, worktree, branch, handoff)
+    elif local == handoff:
+        git(root, "worktree", "add", "--", str(worktree), branch)
+    else:
+        raise ValueError(f"本地任务分支已变化 {branch}")
 
 
 def _contains(root: Path, tip: str, commit: str) -> bool:

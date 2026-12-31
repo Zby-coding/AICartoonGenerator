@@ -12,11 +12,11 @@ from uuid import uuid4
 
 sys.dont_write_bytecode = True
 
-from agent_loop.delivery import ci_status, git, historical
-from agent_loop.publication import ci_options, require_current
+from agent_loop.delivery import git, historical
+from agent_loop.publication import observe_ci, require_current
 from agent_loop.state import Store, validate_budget
-from agent_loop.tickets import load_tickets, ordered
-from agent_loop.workflow import drive, model_options
+from agent_loop.tickets import card_header, load_tickets, ordered
+from agent_loop.workflow import drive, model_options, retry_checkpoints
 
 
 class Parser(argparse.ArgumentParser):
@@ -103,14 +103,14 @@ def settings(root, base, local):
 
 
 def allows_publish(ticket):
-    header = re.split(r"(?m)^##\s", ticket.content, maxsplit=1)[0].replace("**", "")
+    header = card_header(ticket.content).replace("**", "")
     restrictions = re.findall(
         r"(?im)^\s*(?:Publish|Release|Authorization|Permissions|发布|授权)\s*[:：]\s*(.*)$", header
     )
     return all(value.strip().lower() in ("true", "yes", "allow", "publish", "允许") for value in restrictions)
 
 
-def unavailable(ticket, config):
+def unavailable(ticket, config, publish=False):
     if not ticket.checks:
         return "缺少已提交的 Checks"
     platform = {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
@@ -119,11 +119,12 @@ def unavailable(ticket, config):
     missing = set(ticket.resources).difference(config.get("resources", []))
     if missing:
         return f"等待资源 {sorted(missing)}"
-    for role, name in (("implementation", "codex"), ("review", "claude")):
-        try:
+    try:
+        for role in (("implementation", "review", "release") if publish else ("implementation", "review")):
             model_options(ticket, role, config)
-        except ValueError as error:
-            return str(error)
+    except ValueError as error:
+        return str(error)
+    for name in (("codex", "claude", "gh") if publish else ("codex", "claude")):
         program = config.get("commands", {}).get(name, [name])[0]
         if not shutil.which(program):
             return f"找不到命令 {program}"
@@ -138,13 +139,7 @@ def history(root, info, ticket):
     evidence = historical(root, info["base"], ticket)
     if evidence["state"] != "ci":
         return {"phase": "manual", "reason": f"请 Claude 核实历史审查 {evidence['reason']}"}
-    try:
-        ci = ci_status(root, info["target"], evidence["merge_commit"], **ci_options(info["config"]))
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
-        return {**evidence, "phase": "environment", "reason": f"历史 CI 待核实 {error}"}
-    phase = {"done": "done", "pending": "ci", "reopen": "reopened"}[ci["state"]]
-    return {**evidence, "ci": ci, "phase": phase, "historical": True,
-            "release_pending": phase != "done", "reason": "历史交付" if phase == "done" else "等待主线 CI 核验"}
+    return {**evidence, "historical": True, **observe_ci(root, info, evidence["merge_commit"])}
 
 
 def preflight(root, info, reader):
@@ -154,6 +149,7 @@ def preflight(root, info, reader):
     tasks = {}
     candidates = {}
     completed = set()
+    observations = {}
     branches = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads/codex").splitlines()
     mainline_error = ""
     if info["publish"]:
@@ -166,6 +162,8 @@ def preflight(root, info, reader):
         if evidence.get("phase") == "done":
             completed.add(number)
         if single and ticket.path != selector:
+            if evidence.get("historical"):
+                observations[ticket.path] = evidence
             continue
         prior = reader.prior(ticket.path)
         if prior and (prior["owner"] or prior.get("base") or prior["release_pending"]):
@@ -173,8 +171,14 @@ def preflight(root, info, reader):
                 tasks[ticket.path] = {"phase": "existing", "batch_id": prior["batch_id"],
                                       "reason": f"已有批次 {prior['batch_id']} {prior['phase']}"}
                 continue
+        publish = info["publish"] and allows_publish(ticket)
         if evidence:
-            tasks[ticket.path] = {**evidence, "branch": ticket.branch, "publish": False, "verdict": ticket.verdict}
+            publish = publish and bool(evidence.get("historical"))
+            if publish and (reason := unavailable(ticket, info["config"], publish=True)):
+                evidence["reason"] = f"历史交付待核实修复环境：{reason}"
+                publish = False
+            tasks[ticket.path] = {**evidence, "branch": ticket.branch, "publish": publish, "verdict": ticket.verdict,
+                                  "rounds": 0, "history": [], "checks": []}
             continue
         reason = ticket.error
         if not reason and ticket.status != "ready-for-agent":
@@ -183,9 +187,8 @@ def preflight(root, info, reader):
         if not reason and (ticket.branch in branches or tree.exists() or tree.is_symlink()):
             reason = f"请核实同名分支或工作树归属 {ticket.branch} {tree}"
         phase = "blocked" if reason else "ready"
-        publish = info["publish"] and allows_publish(ticket)
         if not reason:
-            reason = unavailable(ticket, info["config"]) or (mainline_error if publish else "")
+            reason = unavailable(ticket, info["config"], publish) or (mainline_error if publish else "")
             if reason:
                 phase = "environment"
         if not reason and not ticket.satisfied(completed):
@@ -199,7 +202,19 @@ def preflight(root, info, reader):
     if not tasks:
         raise ValueError(f"未找到已提交的任务卡 {selector}")
     ready = [tickets[number].path for number in ordered(tickets, completed, candidates)]
-    return {"info": info, "tasks": tasks, "ready": ready, "completed": sorted(completed)}, tickets
+    for path, prior in reader.pending_ci(info).items():
+        if path in observations:
+            continue
+        if tasks.get(path, {}).get("historical"):
+            observations[path] = {}
+        else:
+            merged = prior["merge_commit"]
+            observations[path] = {"merge_commit": merged, **observe_ci(root, info, merged)}
+    plan = {"info": info, "tasks": tasks, "ready": ready, "completed": sorted(completed)}
+    pending = {path: value for path, value in observations.items() if value.get("release_pending")}
+    if pending:
+        plan["mainline_pending"] = pending
+    return plan, tickets, observations
 
 
 def existing_batch(root, reader, plan, tickets):
@@ -216,30 +231,49 @@ def existing_batch(root, reader, plan, tickets):
     store = Store(reader.directory)
     for number, ticket in pinned.items():
         task = prior["tasks"].get(ticket.path)
-        if not task or task["owner"] or task["phase"] not in ("approved", "ready", "waiting"):
+        if not task or task["owner"]:
+            continue
+        if task["phase"] not in ("approved", "ready", "waiting") and not task.get("historical"):
             continue
         if ticket.content == tickets[number].content and allows_publish(ticket) and not task["publish"]:
-            store.save(prior["id"], ticket.path, publish=True, publish_grant=plan["info"]["base"])
+            reason = unavailable(ticket, info["config"], publish=True)
+            if reason:
+                store.save(prior["id"], ticket.path, reason=reason)
+            else:
+                store.save(prior["id"], ticket.path, publish=True, publish_grant=plan["info"]["base"])
     return drive(root, store, prior["id"], pinned, external=plan["completed"])
+
+
+def task_locations(directory, batch, path, task):
+    task["logs"] = str(directory / batch / Path(path).stem)
+    task.setdefault("worktree", str(directory / "worktrees" / task["branch"].replace("/", "-")))
 
 
 def resume(root, store, saved, retry):
     info = saved["info"]
     batch = saved["id"]
+    retry_paths = None
+    if retry:
+        if saved["control"] != "run":
+            return store.report(batch)
+        retry_paths = retry_checkpoints(store, saved)
+        if not retry_paths:
+            return store.report(batch)
     tickets = load_tickets(root, info["base"], info["selector"])
     selected = saved["tasks"]
     refresh = set()
     for path, task in selected.items():
-        if task["owner"]:
+        if task["owner"] or retry:
             continue
         if task["phase"] == "environment" and task.get("checkpoint") == "testing":
             store.save(batch, path, phase="testing", reason="")
         elif task["phase"] in ("environment", "existing"):
             refresh.add(path)
     external = set()
-    if len(selected) < len(tickets) or refresh:
+    if len(selected) < len(tickets) or refresh or store.pending_ci(info):
         latest = git(root, "rev-parse", f"refs/heads/{info['target']}")
-        plan, current = preflight(root, {**info, "base": latest}, store)
+        plan, current, observations = preflight(root, {**info, "base": latest}, store)
+        store.observe_ci(info, observations)
         for number, ticket in current.items():
             path = ticket.path
             if number not in tickets or tickets[number].path != path:
@@ -252,11 +286,13 @@ def resume(root, store, saved, retry):
                 continue
             updated = plan["tasks"][path]
             if updated["phase"] == "done":
+                task_locations(store.directory, batch, path, updated)
                 store.save(batch, path, **updated)
             elif selected[path]["phase"] == "environment" and ticket.content == tickets[number].content:
                 store.save(batch, path, **updated)
-    store.control(batch, "run")
-    return drive(root, store, batch, tickets, external=external, retry=retry)
+    if not retry:
+        store.control(batch, "run")
+    return drive(root, store, batch, tickets, external=external, retry_paths=retry_paths)
 
 
 def main():
@@ -316,21 +352,21 @@ def main():
     reader = Store(directory, readonly=True)
     if reader.latest() and reader.read(reader.latest())["info"]["root"] != str(repo):
         raise ValueError("状态目录属于其他仓库")
-    plan, tickets = preflight(root, info, reader)
+    plan, tickets, observations = preflight(root, info, reader)
     if args.action == "check":
         return plan
+    store = Store(directory)
+    store.observe_ci(info, observations)
     prior = existing_batch(root, reader, plan, tickets)
     if prior:
         return prior
-    store = Store(directory)
     batch = uuid4().hex
     for path, task in plan["tasks"].items():
         if task["phase"] == "existing":
             continue
-        task["logs"] = str(directory / batch / Path(path).stem)
-        task.setdefault("worktree", str(directory / "worktrees" / task["branch"].replace("/", "-")))
+        task_locations(directory, batch, path, task)
     store.create(batch, info, plan["tasks"])
-    return drive(root, store, batch, tickets, external=plan["completed"])
+    return drive(root, store, batch, tickets, external=plan["completed"], initial=True)
 
 
 if __name__ == "__main__":
