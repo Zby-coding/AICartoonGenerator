@@ -104,3 +104,17 @@ Checks: [["python","-B","-m","unittest","verify.test_agent_acceptance"]]
 - Documentation: [协作手册](../../../docs/agents/collaboration.md)说明合法补证后用 `agent retry BATCH` 修复原交付的 CI 失败，保留补证并重新审查。
 - Media: 仅涉及交付证据核验和测试，不涉及音视频生成、合成或导出，速度、质量和同步测量不适用。
 - Risks: 使用本地裸库、假 CLI 和模拟 CI。未实测 Windows、真实模型、托管 CI 或 GPU，正式审批仍交 Claude Code。
+
+## Implementation Report
+
+- Branch: codex/agent/09-verify-workflow
+- Commit: d4cbb6261c78d87d0e3c6afa811ebcc982d47656
+- 第六轮基线：`6996988b41a122208674c1968fed64094540c2e4`。仅处理 Standards 复审的补证换行和重开前 Git 历史查询超时。
+- Changed files: `scripts/agent_loop/delivery.py`、`scripts/agent_loop/publication.py`、`verify/test_agent_acceptance.py`、`verify/test_agent_delivery.py`、`docs/agents/collaboration.md`。
+- 复现与修复：历史批次领取修复后查询交付超时，曾直接进入人工处理。现保留授权和发布限制，恢复访问后可重新核验并修复。连续补证若将标题拼到上一行，曾被视作合法；现在检查原卡和追加内容的换行边界。
+- Checks run: macOS Python 3.10.22 新增两项均先失败，修复后与上轮两项共 4 项通过。`python -B -X utf8 -m unittest verify.test_agent_acceptance` 14 项全部通过，`npm run check:docs` 通过 7 份文档和 19 个脚本，工作树及暂存差异检查通过。
+- 隔离复验：重开快进后中断，再模拟查询超时，保留原意图并接续，重复恢复仍只调用一次重开。首份补证末尾无换行，第二份以 LF 或 CRLF 起行均能修复，直接拼接标题则不重开、不再次发布。
+- Minimality: 在现有追加校验处检查换行，在重开核对处复用轮询和已存意图。未改审批规则、状态结构或依赖。
+- Documentation: [协作手册](../../../docs/agents/collaboration.md)说明补证标题另起一行，查询超时恢复后先执行 `agent resume BATCH`，确认失败再执行 `agent retry BATCH`。
+- Media: 仅涉及 Git 交付证据及批次恢复，不改变音视频生成、合成或导出，速度、质量和同步测量不适用。
+- Risks: 仅用本地临时仓库、假 CLI 与模拟 CI 验证。未实测 Windows、托管 CI、真实模型或 GPU，正式审批仍交 Claude Code。

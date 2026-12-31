@@ -223,6 +223,36 @@ class AcceptanceTests(WorkflowFixture):
         self.assertEqual(self.invoke("resume", stopped["id"])["usage"], usage)
         self.assertEqual(len(self.calls()), 1)
 
+    def test_history_timeout_before_repair_preserves_authorization_for_resume(self):
+        self.ticket(FIRST)
+        self.commit()
+        self.remote("failure")
+        original = self.invoke("run", FIRST, "--publish")["tasks"][FIRST]
+        self.git("worktree", "remove", original["worktree"])
+        self.state = self.directory / "recovered"
+        self.env["TASK_01"] = "repair"
+        batch = self.invoke("run", FIRST, "--publish")
+        tickets = load_tickets(self.root, batch["info"]["base"], FIRST)
+        check_output = subprocess.check_output
+
+        def timeout_on_delivery_history(argv, **kwargs):
+            if argv[:4] == ["git", "log", "--first-parent", "--format=%H %P"]:
+                raise subprocess.TimeoutExpired(argv, 30)
+            return check_output(argv, **kwargs)
+
+        with patch("subprocess.check_output", timeout_on_delivery_history):
+            result = drive(self.root, Store(self.state), batch["id"], tickets, retry_paths={FIRST})
+        waiting = result["tasks"][FIRST]
+        self.assertEqual(waiting["phase"], "ci", waiting.get("reason"))
+        self.assertTrue(waiting["publish"] and waiting["release_pending"])
+        self.assertEqual(waiting["merge_commit"], original["merge_commit"])
+        self.assertFalse(Path(waiting["worktree"]).exists())
+        self.assertEqual(self.invoke("resume")["tasks"][FIRST]["phase"], "reopened")
+        fixed = self.invoke("retry")
+        self.assertEqual(fixed["tasks"][FIRST]["phase"], "done")
+        self.assertEqual(self.invoke("resume"), fixed)
+        self.assertEqual(self.actions.read_text().splitlines().count("01 reopen"), 1)
+
     def test_restart_during_cleanup_rechecks_delivery_before_trusting_done(self):
         self.ticket(FIRST)
         self.commit()

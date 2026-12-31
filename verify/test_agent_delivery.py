@@ -205,6 +205,19 @@ class DeliveryTests(unittest.TestCase):
             "state": "ci", "reviewed_commit": reviewed, "head_commit": handoff, "merge_commit": merged,
         })
 
+    def test_supplementary_report_heading_must_start_on_its_own_line(self):
+        _, merged = self.publish()
+        with (self.root / TICKET).open("ab") as card:
+            card.write(b"\n## Implementation Report\nfirst")
+        git(self.root, "add", "--", TICKET)
+        first = self.commit(self.root)
+        self.assertEqual(delivery.current_delivery(self.root, first, TICKET)["merge_commit"], merged)
+        with (self.root / TICKET).open("ab") as card:
+            card.write(b"## Implementation Report\nsecond\n")
+        git(self.root, "add", "--", TICKET)
+        second = self.commit(self.root)
+        self.assertEqual(delivery.current_delivery(self.root, second, TICKET)["state"], "manual")
+
     def test_ci_selects_latest_run_and_attempt_and_reopens_only_for_current_failure(self):
         _, merged = self.publish()
         old = workflow(merged)
